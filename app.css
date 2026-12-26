@@ -90,3 +90,4 @@ dialog.wide .card[data-row]{display:grid;grid-template-columns:minmax(0,1fr) 280
 @media(min-width:1000px){.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px;align-items:start}}
 .gear{display:flex;align-items:center;gap:8px;padding:8px 14px;margin-left:4px}.gear svg{width:22px;height:22px;color:var(--a)}
 .more>summary{font-size:0.9375rem;font-weight:500;color:var(--a);padding:10px 0;min-height:44px}.more[open]>summary{margin-bottom:0}.more[open]>summary>span:first-child,.more:not([open])>summary>span:last-child{display:none}.more:not([open]):has(input:not(:checked))>summary::after{content:" · nicht alle angehakt";color:var(--s)}
+.okb.un{color:var(--s);font-weight:500}
