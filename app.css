@@ -89,3 +89,4 @@ dialog.wide .card[data-row]{display:grid;grid-template-columns:minmax(0,1fr) 280
 .bar i.over{background:var(--bad)}.ctr{border-top:1px solid var(--l);padding:4px 0}.ctr .row{border:0}.ctr .r.s{padding-bottom:8px}.card.row>svg{flex:none}.card.row[data-page]{background:var(--c);border:0;border-radius:14px;padding:16px}
 @media(min-width:1000px){.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px;align-items:start}}
 .gear{display:flex;align-items:center;gap:8px;padding:8px 14px;margin-left:4px}.gear svg{width:22px;height:22px;color:var(--a)}
+.more>summary{font-size:0.9375rem;font-weight:500;color:var(--a);padding:10px 0;min-height:44px}.more[open]>summary{margin-bottom:0}.more[open]>summary>span:first-child,.more:not([open])>summary>span:last-child{display:none}.more:not([open]):has(input:not(:checked))>summary::after{content:" · nicht alle angehakt";color:var(--s)}
