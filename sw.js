@@ -1,5 +1,5 @@
-const C = 'finanzen-36', F = ['./', 'app.css', 'icon.svg', 'manifest.webmanifest', 'js/app.js', 'js/model.js', 'js/store.js', 'js/crypto.js', 'js/bank.js', 'js/help.js', 'js/github.js', 'config.js'];
-self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(F)).then(() => self.skipWaiting())));
+const C = 'finanzen-37', F = ['./', 'app.css', 'icon.svg', 'manifest.webmanifest', 'js/app.js', 'js/model.js', 'js/store.js', 'js/crypto.js', 'js/bank.js', 'js/help.js', 'js/github.js', 'config.js'];
+self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(F.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C && x !== 'geteilt').map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   // Über "Teilen" empfangene Datei kurz zwischenlagern und die App öffnen.
@@ -9,6 +9,7 @@ self.addEventListener('fetch', e => {
     return Response.redirect('./?geteilt=1', 303);
   })());
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then(r => { if (r.ok) { const k = r.clone(); e.waitUntil(caches.open(C).then(c => c.put(e.request, k))); } return r; })
+  // Immer beim Server nachfragen, sonst bleibt eine alte Version bis zu zehn Minuten stehen.
+  e.respondWith(fetch(e.request.mode === 'navigate' ? e.request.url : e.request, { cache: 'no-cache' }).then(r => { if (r.ok) { const k = r.clone(); e.waitUntil(caches.open(C).then(c => c.put(e.request, k))); } return r; })
     .catch(() => caches.match(e.request, { ignoreSearch: true })));
 });
