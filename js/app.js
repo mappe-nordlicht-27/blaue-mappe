@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 46; // immer gleich der Zahl in sw.js
+const VERSION = 47; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -116,7 +116,7 @@ const PAGES = {
   },
   persons() {
     if (detail) return personPage(detail);
-    return html`<div class="r"><h1>Personen</h1><button data-act="edit" data-type="person">Neue Person</button></div><div class="tiles">${db.persons.map(p => { const o = owed(p.name); return html`<button class="row ${o ? 'open' : ''}" data-act="detail" data-id="${p.name}"><span>${p.name}</span><span class="num">${openTag(o)}</span></button>`; })}</div>`;
+    return html`<div class="r"><h1>Personen</h1><button data-act="edit" data-type="person">Neue Person</button></div><p class="s">Heißt jemand bei der Bank anders? Öffne die Person und trag unter „Bearbeiten“ den weiteren Namen ein.</p><div class="tiles">${db.persons.map(p => { const o = owed(p.name); return html`<button class="row ${o ? 'open' : ''}" data-act="detail" data-id="${p.name}"><span>${p.name}</span><span class="num">${openTag(o)}</span></button>`; })}</div>`;
   },
   plan: () => planPage(),
   settings() {
@@ -173,7 +173,7 @@ function personPage(n) {
   const list = db.tx.filter(t => t.who === n || t.forWho === n), ids = new Set(list.map(t => t.id)), o = owed(n);
   const got = list.filter(t => t.kind === 'inc' && t.who === n).reduce((s, t) => s + t.cents, 0);
   const spent = db.links.filter(l => ids.has(l.inc)).reduce((s, l) => s + l.cents, 0);
-  return html`<div class="r">${back()}<h1 style="flex:1">${n}</h1><button data-act="edit" data-type="person" data-id="${db.persons.find(p => p.name === n)?.id}">Bearbeiten</button></div>
+  return html`<div class="r">${back()}<h1 style="flex:1">${n}</h1><button data-act="edit" data-type="person" data-id="${db.persons.find(p => p.name === n)?.id}">Bearbeiten</button></div>${db.persons.find(p => p.name === n)?.aka?.length ? html`<p class="s">Auch: ${db.persons.find(p => p.name === n).aka.join(', ')}</p>` : ''}
   <div class="side"><div><div class="card"><div class="r"><span>Von ${n} bekommen</span><span class="num">${euro(got)}</span></div><div class="r s"><span>davon mit Ausgaben verrechnet</span><span class="num">${euro(spent)}</span></div><div class="r s"><span>übrig als Einnahme</span><span class="num">${euro(got - spent)}</span></div><div class="r"><span>Noch offen für dich</span>${o ? openTag(o) : html`<span class="num">${euro(0)}</span>`}</div></div>
   <div class="seg">${o ? html`<button class="main" data-act="match" data-person="${n}">Offene zuordnen</button>` : ''}<button data-act="report" data-by="forWho" data-id="${n}">Offene Auslagen als PDF</button></div></div><div>${openFirst(list)}</div></div>`;
 }
@@ -380,7 +380,7 @@ function txDetail(id) {
   const ls = db.links.filter(l => l.exp === id || l.inc === id), rest = db.rest.get(id);
   const line = (a, b) => b ? html`<div class="r"><span class="s">${a}</span><span style="text-align:right">${b}</span></div>` : '';
   show(html`${head(t.kind === 'move' ? 'Umgelegt' : t.who || 'Ohne Namen')}<div class="big num">${euro(t.cents)}</div>${openRest(t) > 0 && html`<p class="tag o" style="font-size:.9375rem;padding:4px 10px">Noch offen von ${t.forWho}: ${euro(openRest(t))}</p>`}${t.flag && html`<p class="tag w">Bitte prüfen: ${t.flag}</p>`}
-  <div class="card">${line('Datum', M.dateDe(t.date))}${Object.entries(t.bank ?? {}).map(([p, b]) => line('Gebucht', `${M.dateDe(b.date)} · ${place(p)}`))}${line('Zweck', t.note)}${line('Kategorie', t.cat)}${t.kind !== 'move' && t.month !== t.date.slice(0, 7) ? line('Zählt zu', M.monthName(t.month)) : ''}${line(t.kind === 'inc' ? 'Auf' : 'Aus', place(t.place))}${line('Nach', place(t.to))}${line('Projekt', t.proj)}${line('Ausgelegt für', t.forWho)}${t.split ? line('Teil von', `${euro(t.split.total)} · ${B.partsOf(db, t).length} Teile`) : ''}${(t.splits ?? []).map(s => line(s.label, `${euro(s.cents)} · ${s.proj || M.monthName(s.month)}`))}</div>
+  <div class="card">${recs[id]?.who && recs[id].who !== t.who ? line('Name bei der Bank', recs[id].who) : ''}${line('Datum', M.dateDe(t.date))}${Object.entries(t.bank ?? {}).map(([p, b]) => line('Gebucht', `${M.dateDe(b.date)} · ${place(p)}`))}${line('Zweck', t.note)}${line('Kategorie', t.cat)}${t.kind !== 'move' && t.month !== t.date.slice(0, 7) ? line('Zählt zu', M.monthName(t.month)) : ''}${line(t.kind === 'inc' ? 'Auf' : 'Aus', place(t.place))}${line('Nach', place(t.to))}${line('Projekt', t.proj)}${line('Ausgelegt für', t.forWho)}${t.split ? line('Teil von', `${euro(t.split.total)} · ${B.partsOf(db, t).length} Teile`) : ''}${(t.splits ?? []).map(s => line(s.label, `${euro(s.cents)} · ${s.proj || M.monthName(s.month)}`))}</div>
   ${ls.length ? html`<div class="card"><h2>Verrechnet</h2>${ls.map(l => { const o = db.map.get(l.exp === id ? l.inc : l.exp); return html`<div class="r"><span>${o.who || 'Ohne Namen'}<br><span class="s">${M.dateDe(o.date)} · ${o.note}</span></span><span class="num">${euro(l.cents)}</span><button class="ghost" data-act="unlink" data-id="${l.id}" data-tx="${id}">Lösen</button></div>`; })}<div class="r"><strong>Bleibt</strong><strong class="num">${euro(rest)}</strong></div>${ls.length > 1 ? html`<button data-act="unlinkall" data-id="${id}" style="margin-top:8px">Alle lösen</button>` : ''}</div>` : ''}
   ${t.files?.length ? html`<div class="card"><h2>Belege</h2>${t.files.map(f => html`<button class="row" data-act="openfile" data-id="${f.id}" data-name="${f.name}">${f.name}</button>`)}</div>` : ''}
   ${t.kind !== 'move' && rest > 0 ? html`<div class="seg"><button data-act="match" data-id="${id}">${t.kind === 'inc' ? 'Zahlungen zuordnen' : 'Mit Geldeingang verrechnen'}</button></div>` : ''}
@@ -462,8 +462,21 @@ function editForm(type, id, pre = null) {
   ${type === 'cat' && !r && seg('ckind', [['exp', 'Ausgabe'], ['inc', 'Einnahme']], 'exp')}${type === 'place' && html`<label>Art<select name="kind">${options(KINDS, r?.kind ?? 'giro')}</select></label>${!r && html`<label>Stand heute, wenn du ihn weißt<input name="count" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>`}`}
   ${type === 'plan' && html`<label>Betrag pro Monat<input name="monthly" inputmode="decimal" value="${r ? M.plain(r.monthly) : ''}" placeholder="50,00"></label><label>Ziel, falls es eins gibt<input name="goal" inputmode="decimal" value="${r?.goal ? M.plain(r.goal) : ''}"></label><label>Schon gespart<input name="saved" inputmode="decimal" value="${r?.saved ? M.plain(r.saved) : ''}"></label><label>Von<select name="from">${options(pl, r?.from ?? (db.places.find(p => p.id === 'place:ing') ?? db.places.find(p => p.kind === 'giro'))?.id)}</select></label><label>Nach<select name="to">${options(pl, r?.to ?? db.places.find(p => p.kind === 'depot')?.id)}</select></label>${!r && html`<label class="r">Diesen Monat schon abgebucht<input type="checkbox" name="already"></label>`}<label class="r">Pausiert<input type="checkbox" name="paused" ${r?.paused ? new Raw('checked') : ''}></label>`}
   ${type === 'cat' && (r?.kind ?? 'exp') === 'exp' && r ? html`<label>Budget im Monat, falls du eins möchtest<input name="budget" inputmode="decimal" autocomplete="off" value="${r.budget > 0 ? M.plain(r.budget) : ''}"></label>` : ''}${type === 'contract' && contractFields(r ?? pre)}
+  ${type === 'person' ? html`<label>Weitere Namen, zum Beispiel bei der Bank (einer pro Zeile)<textarea name="aka" rows="3" autocomplete="off" placeholder="Simone Muster">${(r?.aka ?? []).join('\n')}</textarea></label>
+  <label>Aus deinen Einträgen dazunehmen<select id="akapick">${options(knownNames(r), '', 'Name auswählen')}</select></label><p class="s">Alles mit diesen Namen zählt dann zu dieser Person, auch in künftigen Importen. Nimmst du einen Namen wieder heraus, ist alles wie vorher.</p>` : ''}
   <div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button>${r && html`<button type="button" class="ghost bad" data-act="deledit" style="width:100%">Löschen</button>`}</form>`);
 }
+// Namen, die man zu einer Person dazunehmen kann: andere Personen zuerst, dann alles aus Einträgen und offenem Import.
+function knownNames(r) {
+  const persons = db.persons.filter(p => p.id !== r?.id).map(p => p.name), has = new Set([...db.persons.map(p => p.name), ...(r?.aka ?? [])].map(M.nameKey));
+  const rows = (imp?.list ?? []).flatMap(l => l.file.rows.map(x => x.who)), all = [...db.tx.map(t => t.who), ...rows].filter(n => n && !db.alias(n) && !B.agentOf(n));
+  const seen = new Map(); for (const n of all) { const k = M.nameKey(n); if (k && !has.has(k) && !seen.has(k)) seen.set(k, n); }
+  return [...persons.map(n => [n, `${n} (Person)`]), ...[...seen.values()].sort((a, b) => a.localeCompare(b, 'de'))];
+}
+document.addEventListener('change', e => {
+  if (e.target.id !== 'akapick' || !e.target.value) return;
+  const a = dlg.querySelector('[name=aka]'), l = a.value.split('\n').map(s => s.trim()).filter(Boolean); if (!l.includes(e.target.value)) a.value = [...l, e.target.value].join('\n'); e.target.value = '';
+});
 async function submitEdit() {
   const { type, r } = editing, name = val('name');
   if (!name) return fail('Bitte einen Namen eingeben.');
@@ -486,7 +499,18 @@ async function submitEdit() {
     Object.assign(n, { cat: val('cat'), place: val('place'), who: val('who'), end, renew: +val('renew'), notice: val('notice'), cancelled: dlg.querySelector('[name=cancelled]').checked });
     if (n.cancelled && !end) return fail('Bitte unter „Läuft bis“ eintragen, wann der Vertrag endet.');
   }
-  const out = [n], count = type === 'place' && !r ? val('count') : '';
+  const gone = [];
+  if (type === 'person') {
+    const others = db.persons.filter(p => p.id !== r?.id), taken = others.find(p => (p.aka ?? []).some(a => M.nameKey(a) === M.nameKey(name)));
+    if (taken) return fail(`„${name}“ ist schon ein weiterer Name von ${taken.name}.`);
+    const keys = new Set([M.nameKey(name)]), aka = []; for (const a of val('aka').split('\n').map(s => s.trim()).filter(Boolean)) if (M.nameKey(a) && !keys.has(M.nameKey(a))) { keys.add(M.nameKey(a)); aka.push(a); }
+    for (const a of aka) { const o = others.find(p => (p.aka ?? []).some(x => M.nameKey(x) === M.nameKey(a)) && !aka.some(x => M.nameKey(x) === M.nameKey(p.name))); if (o) return fail(`„${a}“ gehört schon zu ${o.name}. Nimm den Namen dort zuerst heraus.`); }
+    const join = others.filter(p => aka.some(a => M.nameKey(a) === M.nameKey(p.name)));
+    if (join.length && !confirm(`${join.map(p => `„${p.name}“`).join(' und ')} mit „${name}“ zusammenfassen?\n\nAlle Einträge stehen danach bei „${name}“.`)) return;
+    for (const p of join) { gone.push({ id: p.id, type: 'person', deleted: true }); for (const a of p.aka ?? []) if (!keys.has(M.nameKey(a))) { keys.add(M.nameKey(a)); aka.push(a); } }
+    n.aka = aka;
+  }
+  const out = [n, ...gone], count = type === 'place' && !r ? val('count') : '';
   if (count) {
     const c = M.parseAmount(count.replace(/^[-−]/, ''));
     if (c === null) return fail('Der Stand ist kein gültiger Betrag.');
@@ -879,7 +903,7 @@ async function submitBank() {
   // Neu angelegte Namen bleiben auch nach "Import rückgängig" bestehen, denn andere Einträge können sie schon nutzen.
   const used = [...out.values()].filter(t => t.type === 'tx'), make = [];
   for (const kind of ['exp', 'inc']) for (const name of imp.fresh.cat[kind]) if (used.some(t => t.kind === kind && t.cat === name)) make.push({ id: uid(), type: 'cat', kind, name });
-  for (const [type, k] of [['project', 'proj'], ['person', 'forWho']]) for (const name of imp.fresh[type]) if (used.some(t => t[k] === name)) make.push({ id: uid(), type, name });
+  for (const [type, k] of [['project', 'proj'], ['person', 'forWho']]) for (const name of imp.fresh[type]) if (!(type === 'person' && db.alias(name)) && used.some(t => t[k] === name)) make.push({ id: uid(), type, name });
   if (make.length) await save(...make);
   for (const id of saldo) { const e = imp.ends[id]; put({ id: `count:${id}:${e.date}`, type: 'count', place: id, cents: e.cents, date: e.date, created: Date.now(), ...(e.depot ? {} : { bank: true }) }); }
   // IBAN merken, damit die nächste Datei sofort zum richtigen Konto findet.

@@ -35,9 +35,28 @@ export function merge(a, b) {
   return out;
 }
 
+// Weitere Namen einer Person (aka), zum Beispiel wie sie bei der Bank heißt. Die Einträge selbst bleiben unverändert,
+// deshalb ist alles wieder wie vorher, sobald ein Name entfernt wird.
+export const nameKey = s => String(s ?? '').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^\p{L}\d]+/gu, ' ').trim().split(' ').sort().join(' ');
+export function aliases(persons) {
+  const list = persons.flatMap(p => (p.aka ?? []).map(a => ({ name: p.name, key: nameKey(a) }))).filter(a => a.key), seen = new Map();
+  if (!list.length) return () => '';
+  const own = new Set(persons.map(p => nameKey(p.name)));
+  const find = who => {
+    const key = nameKey(who); if (!key) return ''; const same = list.find(a => a.key === key); if (same) return same.name; if (own.has(key)) return '';
+    // Bei Vor- und Nachname dürfen bis zu zwei Wörter dazukommen, etwa ein zweiter Vorname. Passt es auf zwei Personen, bleibt der Name stehen.
+    const w = key.split(' '), hit = new Set(list.filter(a => { const k = a.key.split(' '); return k.length > 1 && w.length <= k.length + 2 && k.every(x => w.includes(x)); }).map(a => a.name));
+    return hit.size === 1 ? [...hit][0] : '';
+  };
+  return who => { if (!who) return ''; if (!seen.has(who)) seen.set(who, find(who)); return seen.get(who); };
+}
+
 export function build(records) {
   const by = {};
   for (const r of Object.values(records)) if (!r.deleted) (by[r.type] ??= []).push(r);
+  const alias = aliases(by.person ?? []);
+  const named = r => { const who = alias(r.who), forWho = alias(r.forWho); return who || forWho ? { ...r, ...(who ? { who } : {}), ...(forWho ? { forWho } : {}) } : r; };
+  if (by.tx) by.tx = by.tx.map(named); if (by.contract) by.contract = by.contract.map(named);
   const tx = (by.tx ?? []).sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
   const map = new Map(tx.map(t => [t.id, t]));
   const rest = new Map(tx.map(t => [t.id, t.cents]));
@@ -51,7 +70,7 @@ export function build(records) {
     links.push({ ...l, cents });
   }
   const sort = k => (by[k] ?? []).sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name, 'de'));
-  return { tx, map, rest, links, rejected, counts: by.count ?? [], places: sort('place'), plans: sort('plan'), contracts: sort('contract'), norec: new Set((by.norec ?? []).map(r => r.id)), cats: sort('cat'), projects: sort('project'), persons: sort('person') };
+  return { alias, tx, map, rest, links, rejected, counts: by.count ?? [], places: sort('place'), plans: sort('plan'), contracts: sort('contract'), norec: new Set((by.norec ?? []).map(r => r.id)), cats: sort('cat'), projects: sort('project'), persons: sort('person') };
 }
 
 // Zerlegt einen Eintrag in Anteile je Monat und Projekt, nach Abzug von Erstattungen.

@@ -226,7 +226,7 @@ export function planAll(db, records, list) {
       out.push({ r, id, place, ...merchant(r.who, fullNote(r), names), known: used.has(id) || (!!records[id] && !records[id].undone), skip: !!records['skip:' + id] && !records['skip:' + id].deleted });
     }
   }
-  for (const x of out) x.named = renamed[rawKey(x)] ?? '';
+  for (const x of out) x.named = (x.via ? '' : db.alias(x.r.who)) || (renamed[rawKey(x)] ?? '');
   const open = out.filter(x => !x.known), taken = new Set();
   // Ein selbst aufgeteilter Eintrag steht bei der Bank als eine Buchung, deshalb zählt hier die Summe.
   const cands = []; for (const t of db.tx) if (!t.split) cands.push(t); else if (t.id === t.split.id || !db.map.has(t.split.id)) {
