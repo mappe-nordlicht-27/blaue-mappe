@@ -1,2 +1,2 @@
-// Anwendungs-ID der Microsoft-Registrierung. Sie ist öffentlich und kein Passwort.
-export const CLIENT_ID = '';
+// Name des privaten GitHub-Projekts, in dem die verschlüsselten Daten für den Abgleich liegen.
+export const REPO = 'mappe-daten';
