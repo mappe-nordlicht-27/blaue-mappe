@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 39; // immer gleich der Zahl in sw.js
+const VERSION = 40; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -840,10 +840,15 @@ async function submitPin() {
 let finger = null, fingerOk = false, asking = null, askAgain = false;
 const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 async function fingerOff() { asking?.abort(); finger = null; await S.setMeta('finger', undefined); }
+const canFinger = async () => { try { return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; } };
 async function fingerOn() {
+  if (!window.PublicKeyCredential || !navigator.credentials) return problem('Fingerabdruck nicht eingerichtet', [{ name: 'Fingerabdruck', text: 'Dieser Browser kann das nicht. Installiere die App am besten über Chrome.' }]);
   let c; try {
     c = await navigator.credentials.create({ publicKey: { challenge: rnd(32), rp: { name: 'Finanzen' }, user: { id: rnd(16), name: 'Finanzen', displayName: 'Finanzen' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000 } });
-  } catch (e) { console.error(e); return toast('Der Fingerabdruck wurde nicht eingerichtet. Die PIN gilt weiter.'); }
+  } catch (e) {
+    console.error(e);
+    return problem('Fingerabdruck nicht eingerichtet', [{ name: 'Fingerabdruck', text: `${e.name === 'NotAllowedError' ? 'Die Abfrage wurde abgebrochen oder vom Handy abgelehnt.' : 'Das Handy oder der Browser lässt es nicht zu.'} Deine PIN gilt weiter. Technischer Grund: ${e.name}, ${e.message} (Gerät meldet ${await canFinger() ? 'bereit' : 'nicht bereit'})` }]);
+  }
   finger = new Uint8Array(c.rawId); await S.setMeta('finger', finger); render(); toast('Fingerabdruck eingeschaltet');
 }
 async function askFinger() {
@@ -993,7 +998,7 @@ if ('serviceWorker' in navigator) {
   document.addEventListener('visibilitychange', () => { if (document.hidden) useNewer(); else reg.then(r => r?.update()).catch(() => {}); });
 }
 // Über die reine Adresse 127.0.0.1 am PC erlauben Browser das nicht.
-fingerOk = !/^[\d.]+$/.test(location.hostname) && !!await window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(() => false);
+fingerOk = !/^[\d.]+$/.test(location.hostname) && (matchMedia('(pointer: coarse)').matches || await canFinger());
 cloud.on = await O.connected();
 const kept = await S.getMeta('import'), again = !!sessionStorage.importOpen;
 useImp(kept); if (imp && !impId) await keepImp();
