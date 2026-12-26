@@ -51,7 +51,7 @@ export function build(records) {
     links.push({ ...l, cents });
   }
   const sort = k => (by[k] ?? []).sort((a, b) => (a.order ?? 99) - (b.order ?? 99) || a.name.localeCompare(b.name, 'de'));
-  return { tx, map, rest, links, rejected, counts: by.count ?? [], places: sort('place'), plans: sort('plan'), cats: sort('cat'), projects: sort('project'), persons: sort('person') };
+  return { tx, map, rest, links, rejected, counts: by.count ?? [], places: sort('place'), plans: sort('plan'), contracts: sort('contract'), norec: new Set((by.norec ?? []).map(r => r.id)), cats: sort('cat'), projects: sort('project'), persons: sort('person') };
 }
 
 // Zerlegt einen Eintrag in Anteile je Monat und Projekt, nach Abzug von Erstattungen.
@@ -219,4 +219,94 @@ export function frequent(db, day, max = 6) {
 // Bis zu welchem Buchungstag je Konto Bankumsätze übernommen sind.
 export function bankUntil(db) {
   return db.places.map(p => [p.name, db.tx.map(t => t.bank?.[p.id]?.date ?? '').sort().at(-1)]).filter(([, d]) => d);
+}
+
+// ---------- Verträge und Abos ----------
+export const EVERY = [[1, 'Monat', 'jeden Monat'], [3, 'Quartal', 'jedes Quartal'], [6, 'Halbjahr', 'jedes Halbjahr'], [12, 'Jahr', 'jedes Jahr']];
+const utc = d => new Date(d + 'T00:00:00Z');
+export const addDays = (d, n) => new Date(utc(d).getTime() + n * 864e5).toISOString().slice(0, 10);
+// Immer vom ersten Termin aus rechnen, sonst rutscht der 31. dauerhaft auf den 28.
+export function addMonths(d, n) {
+  const m = addMonth(d.slice(0, 7), n), last = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).getUTCDate();
+  return `${m}-${pad(Math.min(+d.slice(8), last))}`;
+}
+// Bis wann der Vertrag sicher läuft: gekündigt oder ohne Verlängerung.
+export const stopOf = c => c.end && (c.cancelled || !c.renew) ? c.end : null;
+export const running = (c, day) => !stopOf(c) || stopOf(c) >= day;
+export function dues(c, from, to) {
+  const out = [], stop = stopOf(c);
+  for (let k = 0; k < 2400; k++) { const d = addMonths(c.first, k * c.every); if (d > to || (stop && d > stop)) break; if (d >= from) out.push(d); }
+  return out;
+}
+const plainName = s => String(s ?? '').toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim();
+function sameName(a, b) {
+  const x = plainName(a), y = plainName(b); if (!x || !y) return false;
+  return x === y || (Math.min(x.length, y.length) >= 4 && (` ${x} `.includes(` ${y} `) || ` ${y} `.includes(` ${x} `)));
+}
+const nearly = (a, b) => Math.abs(a - b) <= Math.max(200, b * 0.35);
+// Ordnet Abbuchungen den Verträgen zu, jede höchstens einem: gleicher Name, ähnlicher Betrag, der nächste gewinnt.
+const paidCache = new WeakMap();
+export function payments(db) {
+  if (paidCache.has(db)) return paidCache.get(db);
+  const out = new Map(db.contracts.map(c => [c.id, []]));
+  if (db.contracts.length) for (const t of db.tx) {
+    if (t.kind !== 'exp') continue;
+    const c = db.contracts.filter(c => nearly(t.cents, c.cents) && (sameName(t.who, c.who || c.name) || sameName(t.who, c.name))).sort((a, b) => Math.abs(t.cents - a.cents) - Math.abs(t.cents - b.cents) || (a.id < b.id ? -1 : 1))[0];
+    if (c) out.get(c.id).push(t);
+  }
+  paidCache.set(db, out); return out;
+}
+export const isPaid = (db, c, due) => payments(db).get(c.id).some(t => { const n = days(due, t.date); return n >= -7 && n <= 10; });
+export const nextDue = (db, c, day) => dues(c, day, addMonths(day, c.every * 2 + 1)).find(d => !isPaid(db, c, d)) ?? null;
+// Was laut Verträgen in diesem Monat ab heute noch abgebucht wird.
+export function stillDue(db, day) {
+  const end = addDays(addMonths(day.slice(0, 7) + '-01', 1), -1);
+  return db.contracts.flatMap(c => dues(c, day, end).filter(d => !isPaid(db, c, d)).map(date => ({ c, date }))).sort((a, b) => a.date.localeCompare(b.date));
+}
+export const fixedCosts = (db, day) => Math.round(db.contracts.filter(c => running(c, day)).reduce((s, c) => s + c.cents / c.every, 0));
+// Nächster Termin, bis zu dem gekündigt sein muss. notice: "1m", "2w" oder leer.
+export function cancelBy(c, day) {
+  if (!c.end || c.cancelled || !c.renew) return null;
+  const n = parseInt(c.notice) || 0;
+  for (let k = 0; k < 2400; k++) {
+    const end = addMonths(c.end, k * c.renew), by = !n ? end : c.notice.endsWith('w') ? addDays(end, -7 * n) : addMonths(end, -n);
+    if (by >= day) return { by, end };
+  }
+  return null;
+}
+// Beträge, die sich gegenüber der letzten Abbuchung geändert haben.
+export function newPrice(db, c, day) {
+  const t = payments(db).get(c.id)[0];
+  return t && t.cents !== c.cents && t.date >= c.first && days(t.date, day) <= c.every * 31 + 15 ? t : null;
+}
+// Sucht regelmäßige Abbuchungen: gleicher Name, fast gleicher Betrag, gleichmäßiger Abstand.
+export function findRecurring(db, day) {
+  const groups = new Map(), out = [], taken = new Set([...payments(db).values()].flat().map(t => t.id));
+  for (const t of db.tx) if (t.kind === 'exp' && t.who && !t.forWho && !taken.has(t.id)) { const k = plainName(t.who); groups.has(k) ? groups.get(k).push(t) : groups.set(k, [t]); }
+  for (const [key, list] of groups) {
+    const left = [...list];
+    while (left.length > 1) {
+      const last = left[0], set = left.filter(t => Math.abs(t.cents - last.cents) <= Math.max(50, last.cents * 0.1)); for (const t of set) left.splice(left.indexOf(t), 1);
+      const gaps = set.slice(1).map((t, i) => days(t.date, set[i].date)), fits = (a, b) => gaps.every(g => g >= a && g <= b);
+      const every = set.length > 2 && fits(24, 38) ? 1 : set.length > 2 && fits(80, 102) ? 3 : set.length > 2 && fits(170, 195) ? 6 : set.length > 1 && fits(350, 380) ? 12 : 0;
+      if (!every || days(last.date, day) > every * 31 + 15) continue;
+      // Läden, bei denen auch sonst oft eingekauft wird, nur bei genau gleichem Betrag.
+      if (set.length < list.length * 0.6 && set.some(t => t.cents !== last.cents)) continue;
+      const id = `norec:${key}:${every}:${Math.round(last.cents / 100)}`; if (db.norec.has(id)) continue;
+      let k = 1; while (addMonths(last.date, k * every) < day) k++;
+      out.push({ id, name: last.who, who: last.who, cents: last.cents, every, first: addMonths(last.date, k * every), cat: last.cat, place: last.place, n: set.length });
+    }
+  }
+  return out.sort((a, b) => b.cents / b.every - a.cents / a.every);
+}
+
+// ---------- Budgets: Betrag im Monat je Kategorie ----------
+export function budgets(db, month) {
+  const spent = Object.fromEntries(stats(db, l => l.month === month, true).cats);
+  return db.cats.filter(c => c.kind === 'exp' && c.budget > 0).map(c => { const s = spent[c.name] ?? 0; return { cat: c.name, budget: c.budget, spent: s, pct: Math.round(s / c.budget * 100), left: c.budget - s }; });
+}
+// Durchschnitt der letzten drei vollen Monate als Hilfe beim Festlegen.
+export function usualSpend(db, month) {
+  const from = addMonth(month, -3), s = stats(db, l => l.month >= from && l.month < month, true).cats;
+  return Object.fromEntries(s.map(([n, v]) => [n, Math.round(v / 3)]));
 }
