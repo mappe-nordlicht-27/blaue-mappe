@@ -39,11 +39,11 @@ export async function connect(input) {
   const r = await api('/user', {}, key); if (!r.ok) throw bad(r);
   const repo = `${(await r.json()).login}/${REPO}`; await checkRepo(repo, key);
   // Anderes Konto: Dort liegen die Belege noch nicht.
-  const old = await S.getMeta('auth'); if (old && old.repo !== repo) await S.setMeta('uploaded', undefined);
+  const old = await S.getMeta('auth'); if (old && old.repo !== repo) { await S.setMeta('uploaded', undefined); await S.setMeta('importSync', undefined); }
   await S.setMeta('auth', { key, repo });
 }
 export const connected = async () => !!(await S.getMeta('auth'))?.key;
-export async function disconnect() { await S.setMeta('auth', undefined); await S.setMeta('uploaded', undefined); }
+export async function disconnect() { await S.setMeta('auth', undefined); await S.setMeta('uploaded', undefined); await S.setMeta('importSync', undefined); }
 
 const file = async name => `/repos/${(await S.getMeta('auth'))?.repo}/contents/${name}`;
 async function get(name) {
@@ -103,6 +103,38 @@ async function run() {
     }
     for (const id of [...up]) if (!ids.has(id)) if (await dropBill(bill(id))) { up.delete(id); await S.setMeta('uploaded', [...up]); }
     return { changed: !equal(before, all), first, code };
+  }
+  throw new Error('Gerade ändert ein anderes Gerät die Daten. Ich versuche es gleich noch einmal.');
+}
+// Der angefangene Bankimport liegt in einer eigenen Datei. Er enthält Map und Set, die JSON allein nicht kennt.
+const toJson = o => JSON.parse(JSON.stringify(o, (k, v) => v instanceof Map ? { $map: [...v] } : v instanceof Set ? { $set: [...v] } : v));
+const fromJson = v => Array.isArray(v) ? v.map(fromJson) : v && typeof v === 'object' ? v.$map ? new Map(fromJson(v.$map)) : v.$set ? new Set(fromJson(v.$set)) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fromJson(x)])) : v;
+const DRAFT = 'import.bin';
+// mine/theirs: { id, at, … } oder nach dem Ende { id, at, gone: 'done' | 'drop' }. true = anderen Stand nehmen, null = nachfragen.
+export function takeTheirs(mine, theirs) {
+  if (mine.gone) return !!theirs.gone || theirs.id !== mine.id;
+  if (theirs.gone) return theirs.gone === 'done' && theirs.id === mine.id;
+  return null;
+}
+export async function syncImport(adopt, pick) {
+  const key = await syncKey(await S.getMeta('code')); let dev = await S.getMeta('device'); if (!dev) { dev = crypto.randomUUID(); await S.setMeta('device', dev); }
+  for (let i = 0; i < 4; i++) {
+    if (i) await wait(400 * i + Math.random() * 400);
+    const mine = await S.getMeta('import') ?? null, seen = await S.getMeta('importSync') ?? {}, remote = await get(DRAFT);
+    const dirty = !!mine && (mine.at !== seen.at || (!remote && !mine.gone)), done = (at, tag) => S.setMeta('importSync', { at, tag });
+    if (remote && remote.tag !== seen.tag) {
+      const { dev: by, ...theirs } = fromJson(await unpack(await unseal(remote.bytes, key)));
+      if (mine && theirs.id === mine.id && theirs.at === mine.at) { await done(mine.at, remote.tag); return {}; }
+      // Eigener Stand, dessen Bestätigung verloren ging: einfach überschreiben.
+      const take = !dirty ? true : by === dev ? false : pick ? pick === 'theirs' : takeTheirs(mine, theirs);
+      if (take === null) return { conflict: theirs.at };
+      if (take) { if (!await adopt(theirs, mine?.at)) return { later: true }; await done(theirs.at, remote.tag); return { taken: theirs }; }
+    } else if (!dirty) return {};
+    if (mine.gone && !remote) { await done(mine.at); return {}; }
+    const r = await put(DRAFT, await seal(await pack(toJson({ ...mine, dev })), key), remote?.tag);
+    if (r.status === 409 || r.status === 422) continue;
+    if (!r.ok) throw bad(r);
+    await done(mine.at, (await r.json()).content.sha); return {};
   }
   throw new Error('Gerade ändert ein anderes Gerät die Daten. Ich versuche es gleich noch einmal.');
 }

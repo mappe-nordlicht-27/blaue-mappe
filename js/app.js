@@ -34,7 +34,7 @@ async function save(...list) {
 }
 const remove = r => save({ id: r.id, type: r.type, deleted: true });
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('finanzen') : null;
-if (channel) channel.onmessage = async () => { recs = await S.loadRecords(); db = M.build(recs); if (unlocked && !dlg.open) render(); };
+if (channel) channel.onmessage = async () => { recs = await S.loadRecords(); db = M.build(recs); if (!dlg.open) { useImp(await S.getMeta('import')); if (unlocked) render(); } };
 
 // ---------- Bausteine ----------
 const card = (key, title, body) => html`<details class="card" data-card="${key}" ${openCards.has(key) ? new Raw('open') : ''}><summary>${title}</summary>${body}</details>`;
@@ -388,10 +388,10 @@ async function submitCount() {
 }
 
 // ---------- Abgleich über GitHub ----------
-let cloud = { on: false, state: '', text: '' }, syncTimer;
-const syncHint = () => cloud.on && ['login', 'code', 'fehler'].includes(cloud.state) ? html`<div class="card"><h2>${cloud.state === 'login' ? 'GitHub neu verbinden' : cloud.state === 'code' ? 'Code eingeben' : 'Noch nicht abgeglichen'}</h2><p class="s">${cloud.text}</p><div class="seg"><button data-act="${cloud.state === 'login' ? 'ghin' : cloud.state === 'code' ? 'codein' : 'syncnow'}">${cloud.state === 'login' ? 'Schlüssel eingeben' : cloud.state === 'code' ? 'Code eingeben' : 'Erneut versuchen'}</button></div></div>` : '';
+let cloud = { on: false, state: '', text: '' }, syncTimer, draftPick = '';
+const syncHint = () => cloud.on && cloud.conflict ? html`<div class="card"><h2>Import auf zwei Geräten bearbeitet</h2><p class="s">Auf dem anderen Gerät wurde zuletzt am ${new Date(cloud.conflict).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })} Uhr daran gearbeitet. Womit möchtest du weitermachen? Die Angaben vom anderen Stand gehen dabei verloren.</p><div class="seg"><button data-act="draftpick" data-v="mine">Mit diesem Gerät</button><button data-act="draftpick" data-v="theirs">Mit dem anderen Gerät</button></div></div>` : cloud.on && ['login', 'code', 'fehler'].includes(cloud.state) ? html`<div class="card"><h2>${cloud.state === 'login' ? 'GitHub neu verbinden' : cloud.state === 'code' ? 'Code eingeben' : 'Noch nicht abgeglichen'}</h2><p class="s">${cloud.text}</p><div class="seg"><button data-act="${cloud.state === 'login' ? 'ghin' : cloud.state === 'code' ? 'codein' : 'syncnow'}">${cloud.state === 'login' ? 'Schlüssel eingeben' : cloud.state === 'code' ? 'Code eingeben' : 'Erneut versuchen'}</button></div></div>` : '';
 function syncCard() {
-  if (!cloud.on) return html`<p class="s">Gleicht Einträge und Belege verschlüsselt zwischen deinen Geräten ab.</p><div class="seg"><button data-act="ghin">Mit GitHub verbinden</button></div>`;
+  if (!cloud.on) return html`<p class="s">Gleicht Einträge, Belege und einen angefangenen Bankimport verschlüsselt zwischen deinen Geräten ab.</p><div class="seg"><button data-act="ghin">Mit GitHub verbinden</button></div>`;
   return html`<p class="s">${cloud.text || 'Verbunden'}</p><div class="seg"><button data-act="syncnow">Jetzt abgleichen</button><button data-act="showcode">Code anzeigen</button><button data-act="msout">Trennen</button></div>`;
 }
 const syncSoon = (ms = 2500) => { if (!cloud.on) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); };
@@ -401,10 +401,12 @@ async function syncNow() {
   const before = cloud.state;
   try {
     const r = await O.sync(); recs = await S.loadRecords(); db = M.build(recs);
+    draftDue = false; const had = !!imp, d = await O.syncImport(adoptImp, draftPick); draftPick = ''; draftDue ||= !!d.later; cloud.conflict = d.conflict;
+    if (d.taken?.gone === 'done' && had) toast('Der Import wurde auf dem anderen Gerät übernommen.');
     cloud.state = 'ok'; cloud.text = `Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
     if (r.first && !dlg.open) codeInfo(r.code);
     if (nav.hidden && db.cats.length) return enter();
-    if (!dlg.open && (r.changed || before !== 'ok' || page === 'settings')) refresh();
+    if (!dlg.open && (r.changed || d.taken || d.conflict || before !== 'ok' || page === 'settings')) refresh();
   } catch (e) {
     cloud.state = e instanceof O.NeedLogin ? 'login' : e instanceof O.NeedCode ? 'code' : 'fehler';
     cloud.text = e.message || 'Keine Verbindung zu GitHub.';
@@ -439,11 +441,28 @@ async function takeShared() {
 
 // ---------- Bankimport ----------
 let imp = null;
-// Der offene Import liegt wie alle Daten nur auf diesem Gerät, bis er übernommen oder verworfen ist.
+// Der offene Import bleibt gespeichert, bis er übernommen oder verworfen ist. Mit Abgleich wandert er verschlüsselt mit.
 const KEEP = ['list', 'depots', 'errors', 'edits', 'ticks', 'solo', 'joined', 'joins', 'before', 'fresh', 'ok'];
-function keepImp() { return S.setMeta('import', imp ? { v: 1, ...Object.fromEntries(KEEP.map(k => [k, imp[k]])) } : null).catch(e => console.error(e)); }
+let impId = '', impSeen = '', draftDue = false;
+const impPrint = () => JSON.stringify(KEEP.map(k => imp[k]), (k, v) => v instanceof Map || v instanceof Set ? [...v] : v);
+// gone: 'done' = übernommen, 'drop' = verworfen. Nur echte Änderungen bekommen eine neue Zeit.
+function keepImp(gone) {
+  const print = imp ? impPrint() : ''; if (imp && impId && print === impSeen) return Promise.resolve();
+  impId ||= uid(); impSeen = print; draftDue = true;
+  const p = S.setMeta('import', { id: impId, at: Date.now(), ...(imp ? { v: 1, ...Object.fromEntries(KEEP.map(k => [k, imp[k]])) } : { v: 0, gone }) }).catch(e => console.error(e));
+  if (!imp) impId = ''; if (cloud.on) syncSoon(imp ? 15000 : 1500); return p;
+}
+function useImp(d) {
+  if (d?.v !== 1) { imp = null; impId = impSeen = ''; return; }
+  const { v, id, at, gone, ...rest } = d; imp = { ...rest, joining: '', ok: d.ok ?? new Set(), folds: new Set(), secs: new Map() }; impId = id ?? ''; impSeen = id ? impPrint() : '';
+}
+// Stand vom anderen Gerät übernehmen, aber nie während hier etwas offen ist oder sich gerade etwas geändert hat.
+async function adoptImp(d, at) {
+  if (dlg.open || (await S.getMeta('import'))?.at !== at || dlg.open) return false;
+  await S.setMeta('import', d); useImp(d); channel?.postMessage('neu'); return true;
+}
 const impButtons = () => imp ? html`<button class="main" data-act="bankmore">Import fortsetzen</button> <button data-act="bankdrop">Verwerfen</button> ` : '';
-async function dropImp() { if (!confirm('Den angefangenen Import verwerfen? Deine Auswahl geht verloren, deine Einträge bleiben unverändert.')) return; imp = null; await keepImp(); render(); }
+async function dropImp() { if (!confirm('Den angefangenen Import verwerfen? Deine Auswahl geht verloren, deine Einträge bleiben unverändert.')) return; imp = null; await keepImp('drop'); render(); }
 const loadBank = file => loadBanks([file]);
 async function loadBanks(files) {
   const list = [], errors = [], depots = [], own = db.places.filter(p => p.kind === 'depot');
@@ -726,7 +745,7 @@ async function submitBank() {
     const changes = track; track = null; for (const [id, c] of Object.entries(changes)) c.at = recs[id]?.updatedAt;
     if (Object.keys(changes).length) { imports = [...imports, { time: Date.now(), n, m, u, changes }].slice(-10); await S.setMeta('imports', imports); }
   }
-  imp = null; await keepImp(); dlg.close(); render(); toast(`${n} neu, ${m} verbunden, ${u} Umbuchungen${l ? `, ${l} verrechnet` : ''}`);
+  imp = null; await keepImp('done'); dlg.close(); render(); toast(`${n} neu, ${m} verbunden, ${u} Umbuchungen${l ? `, ${l} verrechnet` : ''}`);
 }
 
 const undoButton = () => imports.length ? html`<button data-act="undoimport">Letzten Import rückgängig machen</button>` : '';
@@ -847,7 +866,7 @@ const ACT = {
     catch { getSelection().selectAllChildren(span); el.innerHTML = 'Markiert, Strg+C'; }
   }, undoimport: undoImport,
   onlyopen: () => { filter.open = !filter.open; limit = 60; render(); }, lent: () => go('list', { q: '', cat: '', month, open: true }), showopen: () => go('list', { q: '', cat: '', month: '', open: true }),
-  ghin: keyForm, syncnow: async () => { await syncNow(); if (cloud.state === 'ok') toast('Abgeglichen'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(cloud.text),
+  ghin: keyForm, draftpick: async d => { draftPick = d.v; await syncNow(); }, syncnow: async () => { await syncNow(); if (cloud.state === 'ok') toast('Abgeglichen'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(cloud.text),
   msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
   report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
@@ -892,12 +911,13 @@ document.addEventListener('toggle', e => { if (imp && e.target.isConnected) { if
 function closed() {
   if (form) for (const id of form.added) S.delFile(id);
   form = null; editing = null; splitting = null; if (!dlg.open) delete sessionStorage.importOpen; if (imp && unlocked) render(); // zeigt "Import fortsetzen"
+  if (draftDue) syncSoon(1000);
   if (history.state?.dlg && !selfBack) { selfBack = true; history.back(); }
 }
 // Sofort aufräumen, denn das close-Ereignis kommt verspätet. Es bleibt für die Escape-Taste nötig.
 dlg.close = () => { HTMLDialogElement.prototype.close.call(dlg); closed(); };
 dlg.addEventListener('close', () => { if (!dlg.open) closed(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else if (pinSet && unlocked && Date.now() - hiddenAt > 3e5) lock(); else if (Date.now() - hiddenAt > 3e4) syncSoon(0); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { hiddenAt = Date.now(); if (draftDue) syncSoon(0); } else if (pinSet && unlocked && Date.now() - hiddenAt > 3e5) lock(); else if (Date.now() - hiddenAt > 3e4) syncSoon(0); });
 addEventListener('online', () => syncSoon(0));
 wide.addEventListener('change', () => { if (!dlg.open) render(); });
 const theme = () => { for (const k of Object.keys(LOOK)) { const v = localStorage[k]; if (v && !['auto', 'blue', 'm'].includes(v)) document.documentElement.dataset[k] = v; else delete document.documentElement.dataset[k]; } };
@@ -910,5 +930,5 @@ navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
 cloud.on = await O.connected();
 const kept = await S.getMeta('import'), again = !!sessionStorage.importOpen;
-if (kept?.v === 1) imp = { ...kept, joining: '', ok: kept.ok ?? new Set(), folds: new Set(), secs: new Map() };
+useImp(kept); if (imp && !impId) await keepImp();
 if (pinSet) { lock(); resume = again && !!imp; } else { resume = again && !!imp; enter(); }
