@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 47; // immer gleich der Zahl in sw.js
+const VERSION = 48; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -235,6 +235,7 @@ function restore(s) {
 }
 let selfBack = false;
 addEventListener('popstate', e => {
+  if (askDlg.open && !selfBack) { answered(false); history.pushState({ ...snap(), ...(dlg.open ? { dlg: true } : {}) }, ''); return; }
   // Zurück schließt zuerst nur die Hilfe, ein Import darunter bleibt offen.
   if (helpDlg.open && !selfBack) { helpDlg.close(); history.pushState({ ...snap(), ...(dlg.open ? { dlg: true } : {}) }, ''); return; }
   if (selfBack) { // Dialog wurde in der App geschlossen, die Seite darunter ist schon aktuell
@@ -257,6 +258,19 @@ function render() {
 }
 
 // ---------- Dialoge ----------
+// Rückfrage im Aussehen der App. Der erste Absatz ist die Überschrift. Schließen, Zurück und Escape heißen nein.
+const askDlg = document.body.appendChild(Object.assign(document.createElement('dialog'), { id: 'ask' }));
+askDlg.setAttribute('aria-labelledby', 'askt');
+let answer = null;
+function ask(text, yes, danger = false) {
+  if (askDlg.open) return Promise.resolve(false);
+  const [title, ...rest] = text.split('\n\n');
+  askDlg.innerHTML = html`<h2 id="askt">${title}</h2>${rest.map(p => html`<p>${p}</p>`)}<div class="askb"><button type="button" data-ask="no" ${danger ? new Raw('autofocus') : ''}>Abbrechen</button><button type="button" class="main ${danger ? 'danger' : ''}" data-ask="yes" ${danger ? '' : new Raw('autofocus')}>${yes}</button></div>`;
+  return new Promise(done => { answer = done; askDlg.showModal(); });
+}
+function answered(ok) { const done = answer; answer = null; if (askDlg.open) askDlg.close(); done?.(ok); }
+askDlg.addEventListener('click', e => { const b = e.target.closest('[data-ask]'); if (b) answered(b.dataset.ask === 'yes'); });
+askDlg.addEventListener('close', () => { if (!askDlg.open) answered(false); });
 function show(body, big = false) { dlg.innerHTML = body; dlg.classList.toggle('wide', big); if (dlg.open) return; dlg.showModal(); if (!history.state?.dlg && !selfBack) history.pushState({ ...snap(), dlg: true }, ''); }
 const codeBox = c => html`<div class="code r"><span>${c}</span><button type="button" class="x-close" data-act="copycode">${icon('copy')}Kopieren</button></div>`;
 const head = (t, help) => html`<div class="r head"><h2>${t}</h2>${help ? html`<button type="button" class="x-close" data-act="help" style="margin-left:auto">${icon('help')}Hilfe</button>` : ''}<button type="button" class="x-close" data-act="close">${icon('close')}Schließen</button></div>`;
@@ -506,7 +520,7 @@ async function submitEdit() {
     const keys = new Set([M.nameKey(name)]), aka = []; for (const a of val('aka').split('\n').map(s => s.trim()).filter(Boolean)) if (M.nameKey(a) && !keys.has(M.nameKey(a))) { keys.add(M.nameKey(a)); aka.push(a); }
     for (const a of aka) { const o = others.find(p => (p.aka ?? []).some(x => M.nameKey(x) === M.nameKey(a)) && !aka.some(x => M.nameKey(x) === M.nameKey(p.name))); if (o) return fail(`„${a}“ gehört schon zu ${o.name}. Nimm den Namen dort zuerst heraus.`); }
     const join = others.filter(p => aka.some(a => M.nameKey(a) === M.nameKey(p.name)));
-    if (join.length && !confirm(`${join.map(p => `„${p.name}“`).join(' und ')} mit „${name}“ zusammenfassen?\n\nAlle Einträge stehen danach bei „${name}“.`)) return;
+    if (join.length && !await ask(`${join.map(p => `„${p.name}“`).join(' und ')} mit „${name}“ zusammenfassen?\n\nAlle Einträge stehen danach bei „${name}“.`, 'Zusammenfassen')) return;
     for (const p of join) { gone.push({ id: p.id, type: 'person', deleted: true }); for (const a of p.aka ?? []) if (!keys.has(M.nameKey(a))) { keys.add(M.nameKey(a)); aka.push(a); } }
     n.aka = aka;
   }
@@ -533,7 +547,7 @@ async function deleteEdit() {
   const used = db.tx.some(t => type === 'cat' ? t.kind === r.kind && t.cat === r.name : type === 'project' ? t.proj === r.name || (t.splits ?? []).some(s => s.proj === r.name) : type === 'place' ? t.place === r.id || t.to === r.id : false) || (type === 'place' && db.plans.some(p => p.from === r.id || p.to === r.id)) || db.contracts.some(c => type === 'place' ? c.place === r.id : type === 'cat' && r.kind === 'exp' && c.cat === r.name);
   if (used) return fail('Wird noch in Einträgen oder Verträgen verwendet und kann deshalb nicht gelöscht werden.');
   if (type === 'cat' && r.name === 'Lohn') return fail('„Lohn“ braucht die App für die Monatszuordnung.');
-  if (!confirm(`„${r.name}“ löschen?`)) return;
+  if (!await ask(`„${r.name}“ löschen?`, 'Löschen', true)) return;
   await remove(r); detail = null; dlg.close(); render();
 }
 function countForm() {
@@ -631,7 +645,7 @@ async function adoptImp(d, at) {
   await S.setMeta('import', d); useImp(d); channel?.postMessage('neu'); return true;
 }
 const impButtons = () => imp ? html`<button class="main" data-act="bankmore">Import fortsetzen</button> <button data-act="bankdrop">Verwerfen</button> ` : '';
-async function dropImp() { if (!confirm('Den angefangenen Import verwerfen? Deine Auswahl geht verloren, deine Einträge bleiben unverändert.')) return; imp = null; await keepImp('drop'); render(); }
+async function dropImp() { if (!await ask('Angefangenen Import verwerfen?\n\nDeine Auswahl geht verloren, deine Einträge bleiben unverändert.', 'Verwerfen', true)) return; imp = null; await keepImp('drop'); render(); }
 const loadBank = file => loadBanks([file]);
 async function loadBanks(files) {
   const list = [], errors = [], depots = [], own = db.places.filter(p => p.kind === 'depot');
@@ -648,7 +662,7 @@ async function loadBanks(files) {
   } catch (e) { if (e?.constructor !== Error) console.warn(e); errors.push({ name: f.name, text: errorText(e) }); }
   if (!list.length && !depots.length) return errors.length ? problem(errors.length > 1 ? 'Dateien nicht geladen' : 'Datei nicht geladen', errors) : toast('Keine Datei gewählt.');
   B.guessPlaces(db, list.map(x => x.file)).forEach((g, i) => Object.assign(list[i], g));
-  if (imp && !confirm('Du hast noch einen angefangenen Import. Mit den neu gewählten Dateien weitermachen?\n\nDeine Angaben bleiben bei denselben Buchungen erhalten. Angezeigt werden nur noch die neu gewählten Dateien.')) return bankView();
+  if (imp && !await ask('Mit den neuen Dateien weitermachen?\n\nDu hast noch einen angefangenen Import. Deine Angaben bleiben bei denselben Buchungen erhalten. Angezeigt werden nur noch die neu gewählten Dateien.', 'Weitermachen')) { if (unlocked) bankView(); return; }
   // Die Nummer einer Buchung hängt am Konto und am Inhalt, deshalb passen die Angaben wieder dazu.
   if (imp) for (const l of list) { const o = imp.list.find(o => o.place && o.file.iban === l.file.iban && (o.file.iban || o.name === l.name)); if (o) Object.assign(l, { place: o.place, sure: o.sure }); }
   const old = imp ?? {};
@@ -761,7 +775,7 @@ async function submitSplit() {
 }
 async function unsplit(id) {
   const parts = B.partsOf(db, db.map.get(id));
-  if (!confirm(`${parts.length} Teile wieder zu einem Eintrag über ${euro(parts.reduce((s, p) => s + p.cents, 0))} zusammenführen?\n\nEs gelten Kategorie und Angaben von „${parts[0].kind === 'move' ? 'Umgelegt' : parts[0].cat} ${euro(parts[0].cents)}“.`)) return;
+  if (!await ask(`${parts.length} Teile wieder zu einem Eintrag über ${euro(parts.reduce((s, p) => s + p.cents, 0))} zusammenführen?\n\nEs gelten Kategorie und Angaben von „${parts[0].kind === 'move' ? 'Umgelegt' : parts[0].cat} ${euro(parts[0].cents)}“.`, 'Zusammenführen')) return;
   await save(...B.joinSplit(parts)); dlg.close(); render(); toast('Wieder zusammengeführt');
 }
 const canJoin = t => { const p = B.partsOf(db, t), a = p.map(B.anchorOf); return p.length > 1 && a.every(Boolean) && !p.some(x => db.links.some(l => l.exp === x.id || l.inc === x.id)); };
@@ -925,7 +939,7 @@ async function undoImport() {
   const e = imports.at(-1); if (!e) return;
   const added = Object.entries(e.changes).filter(([id, c]) => (!c.before || c.before.deleted) && recs[id]?.type === 'tx' && !recs[id].deleted), touched = added.filter(([id, c]) => recs[id].updatedAt !== c.at).length;
   const when = new Date(e.time).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
-  if (!confirm(`Import vom ${when} rückgängig machen?\n\n${added.length} importierte Buchungen werden entfernt, deine vorherigen Einträge bekommen ihren alten Stand.${touched ? `\n\nAchtung: ${touched} davon hast du danach bearbeitet. Diese Änderungen und angehängte Belege gehen verloren.` : ''}`)) return;
+  if (!await ask(`Import vom ${when} rückgängig machen?\n\n${added.length} importierte Buchungen werden entfernt, deine vorherigen Einträge bekommen ihren alten Stand.${touched ? `\n\nAchtung: ${touched} davon hast du danach bearbeitet. Diese Änderungen und angehängte Belege gehen verloren.` : ''}`, 'Rückgängig machen', true)) return;
   const files = added.flatMap(([id]) => recs[id].files ?? []), list = B.undo(recs, e);
   if (list.length) await save(...list);
   for (const f of files) await S.delFile(f.id);
@@ -1035,7 +1049,7 @@ async function askFinger() {
   }
 }
 let resume = false, newer = false;
-function useNewer() { if (newer && !asking && !dlg.open && !draftDue && !busy && (unlocked ? document.hidden : !view.querySelector('[name=unlock]')?.value)) location.reload(); }
+function useNewer() { if (newer && !asking && !dlg.open && !askDlg.open && !draftDue && !busy && (unlocked ? document.hidden : !view.querySelector('[name=unlock]')?.value)) location.reload(); }
 // Zahlentastatur öffnen. Frisch gestartet erlauben Handys das erst nach einem Tippen, deshalb genügt eines irgendwo auf dem Sperrbildschirm.
 function keyboard() { const i = view.querySelector('[name=unlock]'); if (!i || i.disabled) return; if (document.activeElement === i && navigator.userActivation?.isActive) i.blur(); i.focus(); try { navigator.virtualKeyboard?.show(); } catch { /* dann eben erst nach dem Tippen */ } }
 addEventListener('click', e => { if (!unlocked && !e.target.closest('button,a,input,dialog') && view.querySelector('[name=unlock]')) { if (finger && askAgain) askFinger(); else keyboard(); } });
@@ -1048,13 +1062,13 @@ async function unlockDone(i) {
 function lock() {
   if (newer) return location.reload();
   resume = !!imp && dlg.open && !!dlg.querySelector('[data-form=bank]');
-  unlocked = false; showHome = false; if (helpDlg.open) helpDlg.close(); if (dlg.open) dlg.close(); nav.hidden = true;
+  unlocked = false; showHome = false; answered(false); if (helpDlg.open) helpDlg.close(); if (dlg.open) dlg.close(); nav.hidden = true;
   view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN" placeholder="PIN" autofocus><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Öffnen</button>${finger && html`<button type="button" style="width:100%;margin-top:10px" data-act="finger">Mit Fingerabdruck öffnen</button>`}<button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
   if (!finger) return keyboard();
   if (document.hasFocus()) askFinger(); else addEventListener('focus', () => askFinger(), { once: true });
 }
 async function forgot() {
-  if (!confirm('Zum Zurücksetzen werden alle Einträge und Belege auf diesem Gerät gelöscht. Ohne Sicherung sind sie verloren. Wirklich zurücksetzen?')) return;
+  if (!await ask('Wirklich zurücksetzen?\n\nAlle Einträge und Belege auf diesem Gerät werden gelöscht. Ohne Sicherung sind sie verloren.', 'Alles löschen', true)) return;
   await S.wipe(); await S.setMeta('pinForgot', true); location.reload();
 }
 let tries = 0;
@@ -1096,19 +1110,19 @@ const ACT = {
   }, undoimport: undoImport,
   onlyopen: () => { filter.open = !filter.open; limit = 60; render(); }, lent: () => go('list', { q: '', cat: '', month, open: true }), showopen: () => go('list', { q: '', cat: '', month: '', open: true }),
   ghin: keyForm, draftpick: async d => { draftPick = d.v; await syncNow(); }, syncnow: async () => { await syncNow(); if (cloud.state === 'ok') toast('Abgeglichen'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(cloud.text),
-  msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { const el = b.closest('[data-row]'); setOk(el, true); keepImp(); el.querySelector('[data-act=bankunok]').focus({ preventScroll: true }); },
+  msout: async () => { if (!await ask('Verbindung auf diesem Gerät trennen?\n\nDie Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.', 'Trennen')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { const el = b.closest('[data-row]'); setOk(el, true); keepImp(); el.querySelector('[data-act=bankunok]').focus({ preventScroll: true }); },
   bankunok: (d, b) => { const el = b.closest('[data-row]'); setOk(el, false); keepImp(); el.querySelector('[data-act=bankok]:not([hidden]),[name=target]').focus({ preventScroll: true }); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
   report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
   reload: () => location.reload(), fingeron: fingerOn, fingeroff: async () => { await fingerOff(); render(); toast('Fingerabdruck ausgeschaltet'); }, finger: () => askFinger(),
-  pinoff: async () => { if (!confirm(`PIN wirklich entfernen? Dann kann jeder an ${cloud.on ? 'deinen verbundenen Geräten' : 'diesem Gerät'} deine Finanzen sehen.`)) return; pinSet = null; await S.setMeta('pin', null); await fingerOff(); await remove({ id: 'pin', type: 'pin' }); render(); },
+  pinoff: async () => { if (!await ask(`PIN wirklich entfernen?\n\nDann kann jeder an ${cloud.on ? 'deinen verbundenen Geräten' : 'diesem Gerät'} deine Finanzen sehen.`, 'PIN entfernen', true)) return; pinSet = null; await S.setMeta('pin', null); await fingerOff(); await remove({ id: 'pin', type: 'pin' }); render(); },
   look: d => { localStorage[d.k] = d.v; theme(); render(); $(`[data-act=look][data-k=${d.k}][data-v=${d.v}]`)?.focus(); },
   linkyes: async () => { const m = suggestions()[0]; if (m) await link(m); render(); toast('Verrechnet'); }, linkno: async () => { const m = suggestions()[0]; if (m) await link(m, 'nein'); render(); },
   unlink: async d => { await save({ ...recs[d.id], status: 'nein' }); render(); txDetail(d.tx); },
   match: d => matchForm(d.id ?? '', d.person ?? ''), matchall: d => { const l = openOf(d.name), on = l.some(t => !pair.picks.has(t.id)); for (const t of l) pair.picks[on ? 'add' : 'delete'](t.id); drawMatch(); },
-  unlinkall: async d => { const l = db.links.filter(l => l.exp === d.id || l.inc === d.id); if (!confirm(`${l.length} Verrechnungen lösen? Die Einträge selbst bleiben erhalten.`)) return; await save(...l.map(x => ({ ...recs[x.id], status: 'nein' }))); render(); txDetail(d.id); },
+  unlinkall: async d => { const l = db.links.filter(l => l.exp === d.id || l.inc === d.id); if (!await ask(`${l.length} Verrechnungen lösen?\n\nDie Einträge selbst bleiben erhalten.`, 'Lösen')) return; await save(...l.map(x => ({ ...recs[x.id], status: 'nein' }))); render(); txDetail(d.id); },
   settle: async d => { const t = db.map.get(d.id); await save({ ...t, settled: !t.settled }); render(); txDetail(d.id); },
-  deltx: async d => { const t = db.map.get(d.id); if (!confirm('Diesen Eintrag mit Belegen löschen?')) return; await remove(t); for (const f of t.files ?? []) await S.delFile(f.id); dlg.close(); render(); toast('Gelöscht'); },
+  deltx: async d => { const t = db.map.get(d.id); if (!await ask(`Eintrag löschen?\n\n${t.kind === 'move' ? 'Umgelegt' : t.who || 'Ohne Namen'}, ${euro(t.cents)} vom ${M.dateDe(t.date)}${t.files?.length ? `\n\n${t.files.length > 1 ? 'Die Belege werden' : 'Der Beleg wird'} mit gelöscht.` : ''}`, 'Löschen', true)) return; await remove(t); for (const f of t.files ?? []) await S.delFile(f.id); dlg.close(); render(); toast('Gelöscht'); },
   budgets: budgetForm, keeps: keepForm, budcat: d => go('list', { q: '', cat: d.cat, month: d.month }),
   recadd: d => { const r = M.findRecurring(db, today()).find(x => x.id === d.id); if (r) { const { id, n, ...pre } = r; editForm('contract', null, pre); } }, recno: async d => { await save({ id: d.id, type: 'norec' }); render(); },
   newprice: async d => { await save({ ...recs[d.id], cents: +d.cents }); render(); toast('Betrag übernommen'); },
