@@ -34,7 +34,7 @@ async function save(...list) {
 }
 const remove = r => save({ id: r.id, type: r.type, deleted: true });
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('finanzen') : null;
-if (channel) channel.onmessage = async () => { recs = await S.loadRecords(); db = M.build(recs); if (!dlg.open) { useImp(await S.getMeta('import')); if (unlocked) render(); } };
+if (channel) channel.onmessage = async () => { recs = await S.loadRecords(); db = M.build(recs); await applyPin(); if (!dlg.open) { useImp(await S.getMeta('import')); if (unlocked) render(); } };
 
 // ---------- Bausteine ----------
 const card = (key, title, body) => html`<details class="card" data-card="${key}" ${openCards.has(key) ? new Raw('open') : ''}><summary>${title}</summary>${body}</details>`;
@@ -123,7 +123,7 @@ const PAGES = {
     <div class="card"><h2>Bankumsätze</h2><p class="s">Exportiere die Umsätze im Online-Banking als CSV und lade die Datei hier. Sie wird nur auf diesem Gerät gelesen.</p>${M.bankUntil(db).map(([p, d]) => html`<div class="r s"><span>${p}</span><span>Umsätze bis ${M.dateDe(d)}</span></div>`)}<div class="seg">${impButtons()}<button data-act="bank">Bank-CSV laden</button>${undoButton()}</div></div>
     <div class="card"><div class="r"><h2>Kategorien</h2><button class="add" data-act="edit" data-type="cat" aria-label="Neue Kategorie" title="Neue Kategorie">${icon('plus')}</button></div>${['exp', 'inc'].map(k => html`<p class="s">${k === 'exp' ? 'Ausgaben' : 'Einnahmen'}</p><div class="seg">${db.cats.filter(c => c.kind === k).map(c => html`<button data-act="edit" data-type="cat" data-id="${c.id}">${c.name}</button>`)}</div>`)}</div>
     <div class="card"><h2>Aussehen</h2><p class="s">Helligkeit</p>${look('theme', 'auto', [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']])}<p class="s">Farbe</p>${look('accent', 'blue', [['blue', 'Blau'], ['teal', 'Türkis'], ['green', 'Grün'], ['violet', 'Violett'], ['pink', 'Pink']])}<p class="s">Schriftgröße</p>${look('size', 'm', [['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']])}</div>
-    <div class="card"><h2>PIN</h2><p class="s">Sperrt die App beim Öffnen und nach fünf Minuten im Hintergrund.</p><div class="seg"><button data-act="pin">${pinSet ? 'PIN ändern' : 'PIN festlegen'}</button>${pinSet && html`<button data-act="pinoff">PIN entfernen</button>`}</div></div>
+    <div class="card"><h2>PIN</h2><p class="s">Sperrt die App beim Öffnen und nach fünf Minuten im Hintergrund.${cloud.on && ' Sie gilt auf allen verbundenen Geräten.'}</p><div class="seg"><button data-act="pin">${pinSet ? 'PIN ändern' : 'PIN festlegen'}</button>${pinSet && html`<button data-act="pinoff">PIN entfernen</button>`}</div></div>
     <div class="card"><h2>Sicherung</h2><p class="s">Speichert alle Einträge und Belege verschlüsselt in einer Datei.</p><div class="seg"><button data-act="backup">Sicherung speichern</button><button data-act="restore">Datei laden</button></div></div>
     <div class="card"><h2>Abgleich mit dem Handy</h2>${syncCard()}</div></div>`;
   },
@@ -401,6 +401,7 @@ async function syncNow() {
   const before = cloud.state;
   try {
     const r = await O.sync(); recs = await S.loadRecords(); db = M.build(recs);
+    if (!recs.pin && pinSet) await sharePin(); else await applyPin();
     draftDue = false; const had = !!imp, d = await O.syncImport(adoptImp, draftPick); draftPick = ''; draftDue ||= !!d.later; cloud.conflict = d.conflict;
     if (d.taken?.gone === 'done' && had) toast('Der Import wurde auf dem anderen Gerät übernommen.');
     cloud.state = 'ok'; cloud.text = `Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
@@ -785,6 +786,15 @@ function backupHint() {
   const day = 864e5, now = Date.now(); if (!db.tx.length || now - lastBackup < 30 * day || now - (+localStorage.backupLater || 0) < 7 * day) return '';
   return html`<div class="card"><h2>Zeit für eine Sicherung</h2><p class="s">${lastBackup ? `Die letzte ist ${Math.floor((now - lastBackup) / day)} Tage alt.` : 'Auf diesem Gerät ist noch keine Sicherung vermerkt.'} Geht das Gerät kaputt, holst du damit alles zurück.</p><div class="seg"><button data-act="backup">Sicherung speichern</button><button data-act="later">In einer Woche</button></div></div>`;
 }
+// Die PIN liegt als Prüfwert auch bei den Einträgen, damit sie auf allen verbundenen Geräten gleich ist.
+const samePin = r => pinSet && r.hash === pinSet.hash;
+async function applyPin() {
+  const r = recs.pin; if (!r || await S.getMeta('pinForgot')) return;
+  if (r.deleted) { if (pinSet) { pinSet = null; await S.setMeta('pin', null); toast('Die PIN wurde auf einem anderen Gerät entfernt.'); } return; }
+  if (samePin(r)) return;
+  pinSet = { salt: C.unb64(r.salt), hash: r.hash }; await S.setMeta('pin', pinSet); toast('Die PIN von deinem anderen Gerät gilt jetzt auch hier.');
+}
+const sharePin = () => save({ id: 'pin', type: 'pin', salt: C.b64(pinSet.salt), hash: pinSet.hash });
 let pinSet = null, restoreBox = null, code = '';
 async function download(name, blob) {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -797,7 +807,7 @@ async function backupForm() {
 async function submitBackup() {
   const files = {};
   for (const t of db.tx) for (const f of t.files ?? []) { const b = await billFile(f); if (b) files[f.id] = { type: b.type, data: C.b64(new Uint8Array(await b.arrayBuffer())) }; }
-  await download(`finanzen-${today()}.sicherung`, new Blob([await C.encrypt({ records: recs, files }, code)]));
+  await download(`finanzen-${today()}.sicherung`, new Blob([await C.encrypt({ records: Object.fromEntries(Object.entries(recs).filter(([id]) => id !== 'pin')), files }, code)]));
   lastBackup = Date.now(); await S.setMeta('lastBackup', lastBackup); dlg.close(); render(); toast('Sicherung erstellt');
 }
 async function loadFile(file) {
@@ -818,11 +828,11 @@ async function takeOver(data) {
   recs = await S.saveRecords(data.records); db = M.build(recs); channel?.postMessage('neu');
   enter(); toast(`${db.tx.length} Einträge geladen`);
 }
-function pinForm() { show(html`<form data-form="pin">${head('PIN festlegen')}<label>PIN mit 4 bis 8 Ziffern<input name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><label>PIN wiederholen<input name="pin2" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><p class="s">Die PIN ist eine Bildschirmsperre. Vergisst du sie, musst du die App zurücksetzen und eine Sicherung laden.</p><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button></form>`); }
+function pinForm() { show(html`<form data-form="pin">${head('PIN festlegen')}<label>PIN mit 4 bis 8 Ziffern<input name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><label>PIN wiederholen<input name="pin2" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><p class="s">Die PIN ist eine Bildschirmsperre. Vergisst du sie, musst du die App zurücksetzen und danach neu mit GitHub verbinden oder eine Sicherung laden.</p><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button></form>`); }
 async function submitPin() {
   const p = val('pin'); if (!/^\d{4,8}$/.test(p)) return fail('Bitte 4 bis 8 Ziffern eingeben.');
   if (p !== val('pin2')) return fail('Die beiden PINs sind verschieden.');
-  pinSet = await C.hashPin(p); await S.setMeta('pin', pinSet); dlg.close(); render(); toast('PIN gespeichert');
+  pinSet = await C.hashPin(p); await S.setMeta('pin', pinSet); await S.setMeta('pinForgot', undefined); await sharePin(); dlg.close(); render(); toast('PIN gespeichert');
 }
 let resume = false;
 function lock() {
@@ -833,12 +843,18 @@ function lock() {
 }
 async function forgot() {
   if (!confirm('Zum Zurücksetzen werden alle Einträge und Belege auf diesem Gerät gelöscht. Ohne Sicherung sind sie verloren. Wirklich zurücksetzen?')) return;
-  await S.wipe(); location.reload();
+  await S.wipe(); await S.setMeta('pinForgot', true); location.reload();
 }
 let tries = 0;
 async function submitUnlock() {
-  const i = view.querySelector('input'), h = await C.hashPin(i.value, pinSet.salt);
-  if (h.hash === pinSet.hash) { tries = 0; return enter(); }
+  const i = view.querySelector('input'), ok = async () => (await C.hashPin(i.value, pinSet.salt)).hash === pinSet.hash;
+  if (await ok()) { tries = 0; return enter(); }
+  // Vielleicht wurde die PIN auf einem anderen Gerät geändert.
+  if (cloud.on && navigator.onLine) {
+    fail('Einen Moment …'); const old = pinSet;
+    await Promise.race([O.sync(), new Promise(r => setTimeout(r, 8000))]).catch(() => {}); recs = await S.loadRecords(); db = M.build(recs); await applyPin();
+    if (!pinSet || (pinSet !== old && await ok())) { tries = 0; return enter(); }
+  }
   i.value = ''; fail('Die PIN stimmt nicht.');
   if (++tries >= 5) { i.disabled = true; fail('Zu viele Versuche. Warte 30 Sekunden.'); setTimeout(() => { i.disabled = false; fail(''); i.focus(); }, 30000); }
 }
@@ -870,7 +886,7 @@ const ACT = {
   msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
   report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
-  pinoff: async () => { if (!confirm('PIN wirklich entfernen? Dann kann jeder an diesem Gerät deine Finanzen sehen.')) return; pinSet = null; await S.setMeta('pin', null); render(); },
+  pinoff: async () => { if (!confirm(`PIN wirklich entfernen? Dann kann jeder an ${cloud.on ? 'deinen verbundenen Geräten' : 'diesem Gerät'} deine Finanzen sehen.`)) return; pinSet = null; await S.setMeta('pin', null); await remove({ id: 'pin', type: 'pin' }); render(); },
   look: d => { localStorage[d.k] = d.v; theme(); render(); $(`[data-act=look][data-k=${d.k}][data-v=${d.v}]`)?.focus(); },
   linkyes: async () => { const m = suggestions()[0]; if (m) await link(m); render(); toast('Verrechnet'); }, linkno: async () => { const m = suggestions()[0]; if (m) await link(m, 'nein'); render(); },
   unlink: async d => { await save({ ...recs[d.id], status: 'nein' }); render(); txDetail(d.tx); },
