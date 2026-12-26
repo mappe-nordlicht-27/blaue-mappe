@@ -9,6 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
+const VERSION = 37; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -124,6 +125,7 @@ const PAGES = {
     <div class="card"><div class="r"><h2>Kategorien</h2><button class="add" data-act="edit" data-type="cat" aria-label="Neue Kategorie" title="Neue Kategorie">${icon('plus')}</button></div>${['exp', 'inc'].map(k => html`<p class="s">${k === 'exp' ? 'Ausgaben' : 'Einnahmen'}</p><div class="seg">${db.cats.filter(c => c.kind === k).map(c => html`<button data-act="edit" data-type="cat" data-id="${c.id}">${c.name}</button>`)}</div>`)}</div>
     <div class="card"><h2>Aussehen</h2><p class="s">Helligkeit</p>${look('theme', 'auto', [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']])}<p class="s">Farbe</p>${look('accent', 'blue', [['blue', 'Blau'], ['teal', 'Türkis'], ['green', 'Grün'], ['violet', 'Violett'], ['pink', 'Pink']])}<p class="s">Schriftgröße</p>${look('size', 'm', [['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']])}</div>
     <div class="card"><h2>PIN</h2><p class="s">Sperrt die App beim Öffnen und nach fünf Minuten im Hintergrund.${cloud.on && ' Sie gilt auf allen verbundenen Geräten.'}</p><div class="seg"><button data-act="pin">${pinSet ? 'PIN ändern' : 'PIN festlegen'}</button>${pinSet && html`<button data-act="pinoff">PIN entfernen</button>`}</div></div>
+    <div class="card"><h2>App-Version</h2><p class="s">Version ${VERSION}. Neue Versionen lädt die App beim Öffnen von allein.</p><div class="seg"><button data-act="reload">Jetzt neu laden</button></div></div>
     <div class="card"><h2>Sicherung</h2><p class="s">Speichert alle Einträge und Belege verschlüsselt in einer Datei.</p><div class="seg"><button data-act="backup">Sicherung speichern</button><button data-act="restore">Datei laden</button></div></div>
     <div class="card"><h2>Abgleich mit dem Handy</h2>${syncCard()}</div></div>`;
   },
@@ -792,9 +794,9 @@ async function applyPin() {
   const r = recs.pin; if (!r || await S.getMeta('pinForgot')) return;
   if (r.deleted) { if (pinSet) { pinSet = null; await S.setMeta('pin', null); toast('Die PIN wurde auf einem anderen Gerät entfernt.'); } return; }
   if (samePin(r)) return;
-  pinSet = { salt: C.unb64(r.salt), hash: r.hash }; await S.setMeta('pin', pinSet); toast('Die PIN von deinem anderen Gerät gilt jetzt auch hier.');
+  pinSet = { salt: C.unb64(r.salt), hash: r.hash, len: r.len }; await S.setMeta('pin', pinSet); toast('Die PIN von deinem anderen Gerät gilt jetzt auch hier.');
 }
-const sharePin = () => save({ id: 'pin', type: 'pin', salt: C.b64(pinSet.salt), hash: pinSet.hash });
+const sharePin = () => save({ id: 'pin', type: 'pin', salt: C.b64(pinSet.salt), hash: pinSet.hash, len: pinSet.len });
 let pinSet = null, restoreBox = null, code = '';
 async function download(name, blob) {
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -832,13 +834,25 @@ function pinForm() { show(html`<form data-form="pin">${head('PIN festlegen')}<la
 async function submitPin() {
   const p = val('pin'); if (!/^\d{4,8}$/.test(p)) return fail('Bitte 4 bis 8 Ziffern eingeben.');
   if (p !== val('pin2')) return fail('Die beiden PINs sind verschieden.');
-  pinSet = await C.hashPin(p); await S.setMeta('pin', pinSet); await S.setMeta('pinForgot', undefined); await sharePin(); dlg.close(); render(); toast('PIN gespeichert');
+  pinSet = { ...await C.hashPin(p), len: p.length }; await S.setMeta('pin', pinSet); await S.setMeta('pinForgot', undefined); await sharePin(); dlg.close(); render(); toast('PIN gespeichert');
 }
-let resume = false;
+let resume = false, newer = false;
+function useNewer() { if (newer && !dlg.open && !draftDue && !busy && (unlocked ? document.hidden : !view.querySelector('[name=unlock]')?.value)) location.reload(); }
+// Handys öffnen ihre Tastatur nur nach einem Tippen, deshalb zeigt die App dort eigene Zifferntasten.
+const touch = matchMedia('(pointer: coarse)');
+function digit(n) { const i = view.querySelector('[name=unlock]'); if (!i || i.disabled || busy) return; i.value = n === '' ? i.value.slice(0, -1) : (i.value + n).slice(0, 8); autoUnlock(i); }
+// Ist die Länge der PIN bekannt, öffnet die letzte Ziffer die App.
+const autoUnlock = i => { if (i.value) $('#err').textContent = ''; if (pinSet?.len && i.value.length === pinSet.len) i.form.requestSubmit(); };
+async function unlockDone(i) {
+  tries = 0; if (pinSet && pinSet.len !== i.value.length) { pinSet = { ...pinSet, len: i.value.length }; await S.setMeta('pin', pinSet); }
+  enter();
+}
 function lock() {
+  if (newer) return location.reload();
+  const pad = touch.matches;
   resume = !!imp && dlg.open && !!dlg.querySelector('[data-form=bank]');
   unlocked = false; showHome = false; if (helpDlg.open) helpDlg.close(); if (dlg.open) dlg.close(); nav.hidden = true;
-  view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN" autofocus><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Öffnen</button><button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
+  view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="${pad ? 'none' : 'numeric'}" autocomplete="off" maxlength="8" aria-label="PIN" autofocus><div class="err" id="err" role="alert"></div>${pad && html`<div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => html`<button type="button" data-act="digit" data-n="${n}">${n}</button>`)}<span></span><button type="button" data-act="digit" data-n="0">0</button><button type="button" data-act="digit" data-n="" aria-label="Letzte Ziffer löschen">⌫</button></div>`}<button class="main" style="width:100%">Öffnen</button><button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
   view.querySelector('input').focus();
 }
 async function forgot() {
@@ -848,12 +862,13 @@ async function forgot() {
 let tries = 0;
 async function submitUnlock() {
   const i = view.querySelector('input'), ok = async () => (await C.hashPin(i.value, pinSet.salt)).hash === pinSet.hash;
-  if (await ok()) { tries = 0; return enter(); }
+  if (await ok()) return unlockDone(i);
   // Vielleicht wurde die PIN auf einem anderen Gerät geändert.
   if (cloud.on && navigator.onLine) {
     fail('Einen Moment …'); const old = pinSet;
     await Promise.race([O.sync(), new Promise(r => setTimeout(r, 8000))]).catch(() => {}); recs = await S.loadRecords(); db = M.build(recs); await applyPin();
-    if (!pinSet || (pinSet !== old && await ok())) { tries = 0; return enter(); }
+    if (!pinSet) { tries = 0; return enter(); }
+    if (pinSet !== old) { if (await ok()) return unlockDone(i); if (pinSet.len > i.value.length) return fail('Deine PIN ist jetzt länger. Gib die restlichen Ziffern ein.'); }
   }
   i.value = ''; fail('Die PIN stimmt nicht.');
   if (++tries >= 5) { i.disabled = true; fail('Zu viele Versuche. Warte 30 Sekunden.'); setTimeout(() => { i.disabled = false; fail(''); i.focus(); }, 30000); }
@@ -886,6 +901,7 @@ const ACT = {
   msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
   report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
+  digit: d => digit(d.n), reload: () => location.reload(),
   pinoff: async () => { if (!confirm(`PIN wirklich entfernen? Dann kann jeder an ${cloud.on ? 'deinen verbundenen Geräten' : 'diesem Gerät'} deine Finanzen sehen.`)) return; pinSet = null; await S.setMeta('pin', null); await remove({ id: 'pin', type: 'pin' }); render(); },
   look: d => { localStorage[d.k] = d.v; theme(); render(); $(`[data-act=look][data-k=${d.k}][data-v=${d.v}]`)?.focus(); },
   linkyes: async () => { const m = suggestions()[0]; if (m) await link(m); render(); toast('Verrechnet'); }, linkno: async () => { const m = suggestions()[0]; if (m) await link(m, 'nein'); render(); },
@@ -922,7 +938,7 @@ document.addEventListener('change', e => {
   if (e.target.dataset.bplace) { Object.assign(imp.list[e.target.dataset.bplace], { place: e.target.value, sure: true }); bankView(); }
   if (e.target.id === 'fcat') { filter.cat = e.target.value; render(); } if (e.target.id === 'fmonth') { filter.month = e.target.value; render(); }
 });
-document.addEventListener('input', e => { if (e.target.id === 'helpq') return helpList(e.target.value); if (splitting && e.target.closest('[data-part]')) return partInput(e.target); if (imp && e.target.closest('[data-form=bank]') && e.target.matches('input:not([type=checkbox])')) bankInput(e.target, false), keepImp(); if (e.target.id === 'q') { filter.q = e.target.value; const p = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p); } });
+document.addEventListener('input', e => { if (e.target.name === 'unlock') return autoUnlock(e.target); if (e.target.id === 'helpq') return helpList(e.target.value); if (splitting && e.target.closest('[data-part]')) return partInput(e.target); if (imp && e.target.closest('[data-form=bank]') && e.target.matches('input:not([type=checkbox])')) bankInput(e.target, false), keepImp(); if (e.target.id === 'q') { filter.q = e.target.value; const p = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p); } });
 document.addEventListener('toggle', e => { if (imp && e.target.isConnected) { if (e.target.matches?.('.card[data-row] > details')) fold(e.target.parentElement, e.target.open); else if (e.target.dataset?.sec) imp.secs.set(e.target.dataset.sec, e.target.open); } const k = e.target.dataset?.card; if (k) openCards[e.target.open ? 'add' : 'delete'](k); }, true);
 function closed() {
   if (form) for (const id of form.added) S.delFile(id);
@@ -943,7 +959,15 @@ theme();
 recs = await S.loadRecords(); db = M.build(recs); pinSet = await S.getMeta('pin'); imports = await S.getMeta('imports') ?? []; lastBackup = await S.getMeta('lastBackup') ?? 0;
 restore(history.state); if (history.state?.dlg) history.replaceState(snap(), '');
 navigator.storage?.persist?.();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+if ('serviceWorker' in navigator) {
+  const reg = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(console.error);
+  // War die App noch offen, beim Zurückkehren nach einer neuen Version sehen. Neu geladen wird nur, wenn es niemanden stört.
+  navigator.serviceWorker.addEventListener('controllerchange', async () => {
+    if (!(await caches.keys()).some(x => +x.split('finanzen-')[1] > VERSION)) return;
+    newer = true; useNewer(); if (unlocked) toast('Neue Version da. Sie gilt beim nächsten Öffnen.');
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) useNewer(); else reg.then(r => r?.update()).catch(() => {}); });
+}
 cloud.on = await O.connected();
 const kept = await S.getMeta('import'), again = !!sessionStorage.importOpen;
 useImp(kept); if (imp && !impId) await keepImp();
