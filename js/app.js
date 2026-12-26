@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 38; // immer gleich der Zahl in sw.js
+const VERSION = 39; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -124,7 +124,7 @@ const PAGES = {
     <div class="card"><h2>Bankumsätze</h2><p class="s">Exportiere die Umsätze im Online-Banking als CSV und lade die Datei hier. Sie wird nur auf diesem Gerät gelesen.</p>${M.bankUntil(db).map(([p, d]) => html`<div class="r s"><span>${p}</span><span>Umsätze bis ${M.dateDe(d)}</span></div>`)}<div class="seg">${impButtons()}<button data-act="bank">Bank-CSV laden</button>${undoButton()}</div></div>
     <div class="card"><div class="r"><h2>Kategorien</h2><button class="add" data-act="edit" data-type="cat" aria-label="Neue Kategorie" title="Neue Kategorie">${icon('plus')}</button></div>${['exp', 'inc'].map(k => html`<p class="s">${k === 'exp' ? 'Ausgaben' : 'Einnahmen'}</p><div class="seg">${db.cats.filter(c => c.kind === k).map(c => html`<button data-act="edit" data-type="cat" data-id="${c.id}">${c.name}</button>`)}</div>`)}</div>
     <div class="card"><h2>Aussehen</h2><p class="s">Helligkeit</p>${look('theme', 'auto', [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']])}<p class="s">Farbe</p>${look('accent', 'blue', [['blue', 'Blau'], ['teal', 'Türkis'], ['green', 'Grün'], ['violet', 'Violett'], ['pink', 'Pink']])}<p class="s">Schriftgröße</p>${look('size', 'm', [['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']])}</div>
-    <div class="card"><h2>PIN</h2><p class="s">Sperrt die App beim Öffnen und nach fünf Minuten im Hintergrund.${cloud.on && ' Sie gilt auf allen verbundenen Geräten.'}</p><div class="seg"><button data-act="pin">${pinSet ? 'PIN ändern' : 'PIN festlegen'}</button>${pinSet && html`<button data-act="pinoff">PIN entfernen</button>`}</div></div>
+    <div class="card"><h2>PIN</h2><p class="s">Sperrt die App beim Öffnen und nach fünf Minuten im Hintergrund.${cloud.on && ' Sie gilt auf allen verbundenen Geräten.'}</p><div class="seg"><button data-act="pin">${pinSet ? 'PIN ändern' : 'PIN festlegen'}</button>${pinSet && html`<button data-act="pinoff">PIN entfernen</button>`}</div>${pinSet && fingerOk && html`<p class="s">${finger ? 'Auf diesem Gerät öffnest du die App mit dem Fingerabdruck oder der PIN.' : 'Auf diesem Gerät kannst du die App auch mit dem Fingerabdruck öffnen.'}</p><div class="seg"><button data-act="${finger ? 'fingeroff' : 'fingeron'}">${finger ? 'Fingerabdruck ausschalten' : 'Fingerabdruck einschalten'}</button></div>`}</div>
     <div class="card"><h2>App-Version</h2><p class="s">Version ${VERSION}. Neue Versionen lädt die App beim Öffnen von allein.</p><div class="seg"><button data-act="reload">Jetzt neu laden</button></div></div>
     <div class="card"><h2>Sicherung</h2><p class="s">Speichert alle Einträge und Belege verschlüsselt in einer Datei.</p><div class="seg"><button data-act="backup">Sicherung speichern</button><button data-act="restore">Datei laden</button></div></div>
     <div class="card"><h2>Abgleich mit dem Handy</h2>${syncCard()}</div></div>`;
@@ -792,7 +792,7 @@ function backupHint() {
 const samePin = r => pinSet && r.hash === pinSet.hash;
 async function applyPin() {
   const r = recs.pin; if (!r || await S.getMeta('pinForgot')) return;
-  if (r.deleted) { if (pinSet) { pinSet = null; await S.setMeta('pin', null); toast('Die PIN wurde auf einem anderen Gerät entfernt.'); } return; }
+  if (r.deleted) { if (pinSet) { pinSet = null; await S.setMeta('pin', null); await fingerOff(); toast('Die PIN wurde auf einem anderen Gerät entfernt.'); } return; }
   if (samePin(r)) return;
   pinSet = { salt: C.unb64(r.salt), hash: r.hash, len: r.len }; await S.setMeta('pin', pinSet); toast('Die PIN von deinem anderen Gerät gilt jetzt auch hier.');
 }
@@ -836,11 +836,35 @@ async function submitPin() {
   if (p !== val('pin2')) return fail('Die beiden PINs sind verschieden.');
   pinSet = { ...await C.hashPin(p), len: p.length }; await S.setMeta('pin', pinSet); await S.setMeta('pinForgot', undefined); await sharePin(); dlg.close(); render(); toast('PIN gespeichert');
 }
+// Entsperren über das Handy selbst (Fingerabdruck oder dessen Bildschirmsperre). Der Schlüssel bleibt im Gerät, die App erfährt nur, ob es gepasst hat.
+let finger = null, fingerOk = false, asking = null, askAgain = false;
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+async function fingerOff() { asking?.abort(); finger = null; await S.setMeta('finger', undefined); }
+async function fingerOn() {
+  let c; try {
+    c = await navigator.credentials.create({ publicKey: { challenge: rnd(32), rp: { name: 'Finanzen' }, user: { id: rnd(16), name: 'Finanzen', displayName: 'Finanzen' }, pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000 } });
+  } catch (e) { console.error(e); return toast('Der Fingerabdruck wurde nicht eingerichtet. Die PIN gilt weiter.'); }
+  finger = new Uint8Array(c.rawId); await S.setMeta('finger', finger); render(); toast('Fingerabdruck eingeschaltet');
+}
+async function askFinger() {
+  if (!finger || asking || unlocked) return;
+  const a = asking = new AbortController(), t = performance.now(); askAgain = false;
+  try {
+    const c = await navigator.credentials.get({ signal: a.signal, publicKey: { challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: finger, transports: ['internal'] }], userVerification: 'required', timeout: 60000 } });
+    asking = null;
+    // Bit 4: Das Gerät hat die Person wirklich geprüft.
+    if (!unlocked && finger && new Uint8Array(c.response.authenticatorData)[32] & 4) { tries = 0; enter(); }
+  } catch (e) {
+    if (asking === a) asking = null;
+    // Sofort abgelehnt heißt: Das Handy will erst ein Tippen.
+    if (!a.signal.aborted) askAgain = performance.now() - t < 500;
+  }
+}
 let resume = false, newer = false;
-function useNewer() { if (newer && !dlg.open && !draftDue && !busy && (unlocked ? document.hidden : !view.querySelector('[name=unlock]')?.value)) location.reload(); }
+function useNewer() { if (newer && !asking && !dlg.open && !draftDue && !busy && (unlocked ? document.hidden : !view.querySelector('[name=unlock]')?.value)) location.reload(); }
 // Zahlentastatur öffnen. Frisch gestartet erlauben Handys das erst nach einem Tippen, deshalb genügt eines irgendwo auf dem Sperrbildschirm.
 function keyboard() { const i = view.querySelector('[name=unlock]'); if (!i || i.disabled) return; if (document.activeElement === i && navigator.userActivation?.isActive) i.blur(); i.focus(); try { navigator.virtualKeyboard?.show(); } catch { /* dann eben erst nach dem Tippen */ } }
-addEventListener('click', e => { if (!unlocked && !e.target.closest('button,a,input,dialog')) keyboard(); });
+addEventListener('click', e => { if (!unlocked && !e.target.closest('button,a,input,dialog') && view.querySelector('[name=unlock]')) { if (finger && askAgain) askFinger(); else keyboard(); } });
 // Ist die Länge der PIN bekannt, öffnet die letzte Ziffer die App.
 const autoUnlock = i => { if (i.value) $('#err').textContent = ''; if (pinSet?.len && i.value.length === pinSet.len) i.form.requestSubmit(); };
 async function unlockDone(i) {
@@ -851,8 +875,9 @@ function lock() {
   if (newer) return location.reload();
   resume = !!imp && dlg.open && !!dlg.querySelector('[data-form=bank]');
   unlocked = false; showHome = false; if (helpDlg.open) helpDlg.close(); if (dlg.open) dlg.close(); nav.hidden = true;
-  view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN" placeholder="PIN" autofocus><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Öffnen</button><button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
-  keyboard();
+  view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN" placeholder="PIN" autofocus><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Öffnen</button>${finger && html`<button type="button" style="width:100%;margin-top:10px" data-act="finger">Mit Fingerabdruck öffnen</button>`}<button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
+  if (!finger) return keyboard();
+  if (document.hasFocus()) askFinger(); else addEventListener('focus', () => askFinger(), { once: true });
 }
 async function forgot() {
   if (!confirm('Zum Zurücksetzen werden alle Einträge und Belege auf diesem Gerät gelöscht. Ohne Sicherung sind sie verloren. Wirklich zurücksetzen?')) return;
@@ -873,7 +898,7 @@ async function submitUnlock() {
   if (++tries >= 5) { i.disabled = true; fail('Zu viele Versuche. Warte 30 Sekunden.'); setTimeout(() => { i.disabled = false; fail(''); i.focus(); }, 30000); }
 }
 function enter() {
-  unlocked = true;
+  unlocked = true; asking?.abort(); asking = null;
   if (!db.cats.length) { nav.hidden = true; view.innerHTML = html`<div class="lock"><h1>Finanzen</h1><p class="s">Lade deine Startdatei oder eine Sicherung.</p><div class="seg" style="justify-content:center"><button class="main" data-act="restore">Datei laden</button><button data-act="ghin">Mit GitHub verbinden</button><button data-act="empty">Leer starten</button></div></div>`; syncSoon(0); return; }
   render(); syncSoon(0); if (resume) { resume = false; if (imp) bankView(); } if (new URLSearchParams(location.search).has('neu')) { history.replaceState(history.state, '', './'); txForm(); }
   if (new URLSearchParams(location.search).has('geteilt')) { history.replaceState(history.state, '', './'); takeShared().catch(oops); }
@@ -900,8 +925,8 @@ const ACT = {
   msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
   report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
-  reload: () => location.reload(),
-  pinoff: async () => { if (!confirm(`PIN wirklich entfernen? Dann kann jeder an ${cloud.on ? 'deinen verbundenen Geräten' : 'diesem Gerät'} deine Finanzen sehen.`)) return; pinSet = null; await S.setMeta('pin', null); await remove({ id: 'pin', type: 'pin' }); render(); },
+  reload: () => location.reload(), fingeron: fingerOn, fingeroff: async () => { await fingerOff(); render(); toast('Fingerabdruck ausgeschaltet'); }, finger: () => askFinger(),
+  pinoff: async () => { if (!confirm(`PIN wirklich entfernen? Dann kann jeder an ${cloud.on ? 'deinen verbundenen Geräten' : 'diesem Gerät'} deine Finanzen sehen.`)) return; pinSet = null; await S.setMeta('pin', null); await fingerOff(); await remove({ id: 'pin', type: 'pin' }); render(); },
   look: d => { localStorage[d.k] = d.v; theme(); render(); $(`[data-act=look][data-k=${d.k}][data-v=${d.v}]`)?.focus(); },
   linkyes: async () => { const m = suggestions()[0]; if (m) await link(m); render(); toast('Verrechnet'); }, linkno: async () => { const m = suggestions()[0]; if (m) await link(m, 'nein'); render(); },
   unlink: async d => { await save({ ...recs[d.id], status: 'nein' }); render(); txDetail(d.tx); },
@@ -955,7 +980,7 @@ const theme = () => { for (const k of Object.keys(LOOK)) { const v = localStorag
 addEventListener('storage', e => { if (e.key in LOOK || e.key === 'hidden') { theme(); if (unlocked && !dlg.open) render(); } });
 
 theme();
-recs = await S.loadRecords(); db = M.build(recs); pinSet = await S.getMeta('pin'); imports = await S.getMeta('imports') ?? []; lastBackup = await S.getMeta('lastBackup') ?? 0;
+recs = await S.loadRecords(); db = M.build(recs); pinSet = await S.getMeta('pin'); finger = await S.getMeta('finger') ?? null; imports = await S.getMeta('imports') ?? []; lastBackup = await S.getMeta('lastBackup') ?? 0;
 restore(history.state); if (history.state?.dlg) history.replaceState(snap(), '');
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) {
@@ -967,6 +992,8 @@ if ('serviceWorker' in navigator) {
   });
   document.addEventListener('visibilitychange', () => { if (document.hidden) useNewer(); else reg.then(r => r?.update()).catch(() => {}); });
 }
+// Über die reine Adresse 127.0.0.1 am PC erlauben Browser das nicht.
+fingerOk = !/^[\d.]+$/.test(location.hostname) && !!await window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(() => false);
 cloud.on = await O.connected();
 const kept = await S.getMeta('import'), again = !!sessionStorage.importOpen;
 useImp(kept); if (imp && !impId) await keepImp();
