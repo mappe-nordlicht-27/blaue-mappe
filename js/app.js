@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 44; // immer gleich der Zahl in sw.js
+const VERSION = 45; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -108,7 +108,7 @@ const PAGES = {
     const allOpen = db.tx.filter(openRest), list = db.tx.filter(t => (!filter.open || openRest(t)) && (!filter.cat || t.cat === filter.cat) && inMonth(t) && (!q || [t.who, t.note, t.cat, t.proj, t.forWho, t.flag && 'prüfen', M.plain(t.cents)].join(' ').toLowerCase().includes(q)));
     return html`<div class="r"><h1>Einträge</h1>${impButtons()}<button data-act="bank">Bank-CSV laden</button></div>${imports.length ? html`<div class="seg">${undoButton()}</div>` : ''}<div class="filters"><label>Suchen<input id="q" type="search" value="${filter.q}" placeholder="Laden, Zweck, Betrag oder „prüfen“"></label>
     <div class="r"><label style="flex:1">Kategorie<select id="fcat">${options([...new Set(db.cats.map(c => c.name))], filter.cat, 'Alle')}</select></label><label style="flex:1">Monat<select id="fmonth">${options([...new Set(db.tx.map(t => t.month))].sort().reverse().map(m => [m, M.monthName(m)]), filter.month, 'Alle')}</select></label></div></div>
-    ${allOpen.length || filter.open ? html`<div class="seg"><button data-act="onlyopen" aria-pressed="${!!filter.open}">Nur offene (${allOpen.length}) ${openTag(openSum(allOpen))}</button></div>` : ''}<p class="s">${list.length} Einträge</p><div>${table(list.slice(0, limit))}</div>${list.length > limit && html`<button data-act="more">Mehr anzeigen</button>`}${!list.length && html`<p>Nichts gefunden.</p>`}`;
+    ${allOpen.length || filter.open ? html`<div class="seg"><button data-act="onlyopen" aria-pressed="${!!filter.open}">Nur offene (${allOpen.length}) ${openTag(openSum(allOpen))}</button>${allOpen.length ? html`<button data-act="match">Offene zuordnen</button>` : ''}</div>` : ''}<p class="s">${list.length} Einträge</p><div>${table(list.slice(0, limit))}</div>${list.length > limit && html`<button data-act="more">Mehr anzeigen</button>`}${!list.length && html`<p>Nichts gefunden.</p>`}`;
   },
   projects() {
     if (detail) return projectPage(detail);
@@ -151,7 +151,7 @@ function personPage(n) {
   const spent = db.links.filter(l => ids.has(l.inc)).reduce((s, l) => s + l.cents, 0);
   return html`<div class="r">${back()}<h1 style="flex:1">${n}</h1><button data-act="edit" data-type="person" data-id="${db.persons.find(p => p.name === n)?.id}">Bearbeiten</button></div>
   <div class="side"><div><div class="card"><div class="r"><span>Von ${n} bekommen</span><span class="num">${euro(got)}</span></div><div class="r s"><span>davon mit Ausgaben verrechnet</span><span class="num">${euro(spent)}</span></div><div class="r s"><span>übrig als Einnahme</span><span class="num">${euro(got - spent)}</span></div><div class="r"><span>Noch offen für dich</span>${o ? openTag(o) : html`<span class="num">${euro(0)}</span>`}</div></div>
-  <div class="seg"><button data-act="report" data-by="forWho" data-id="${n}">Offene Auslagen als PDF</button></div></div><div>${openFirst(list)}</div></div>`;
+  <div class="seg">${o ? html`<button class="main" data-act="match" data-person="${n}">Offene zuordnen</button>` : ''}<button data-act="report" data-by="forWho" data-id="${n}">Offene Auslagen als PDF</button></div></div><div>${openFirst(list)}</div></div>`;
 }
 // ---------- Verträge, Abos und Budgets ----------
 const every = n => M.EVERY.find(([m]) => m === n)?.[1] ?? `${n} Monate`;
@@ -354,15 +354,68 @@ function helpView(first) {
 function txDetail(id) {
   const t = db.map.get(id); if (!t) return;
   const ls = db.links.filter(l => l.exp === id || l.inc === id), rest = db.rest.get(id);
-  const others = t.kind === 'move' || !rest ? [] : db.tx.filter(x => x.kind === (t.kind === 'inc' ? 'exp' : 'inc') && x.cat !== 'Lohn' && db.rest.get(x.id) > 0 && Math.abs(M.days(x.date, t.date)) <= 120).sort((a, b) => Math.abs(M.days(a.date, t.date)) - Math.abs(M.days(b.date, t.date)));
   const line = (a, b) => b ? html`<div class="r"><span class="s">${a}</span><span style="text-align:right">${b}</span></div>` : '';
   show(html`${head(t.kind === 'move' ? 'Umgelegt' : t.who || 'Ohne Namen')}<div class="big num">${euro(t.cents)}</div>${openRest(t) > 0 && html`<p class="tag o" style="font-size:.9375rem;padding:4px 10px">Noch offen von ${t.forWho}: ${euro(openRest(t))}</p>`}${t.flag && html`<p class="tag w">Bitte prüfen: ${t.flag}</p>`}
   <div class="card">${line('Datum', M.dateDe(t.date))}${Object.entries(t.bank ?? {}).map(([p, b]) => line('Gebucht', `${M.dateDe(b.date)} · ${place(p)}`))}${line('Zweck', t.note)}${line('Kategorie', t.cat)}${t.kind !== 'move' && t.month !== t.date.slice(0, 7) ? line('Zählt zu', M.monthName(t.month)) : ''}${line(t.kind === 'inc' ? 'Auf' : 'Aus', place(t.place))}${line('Nach', place(t.to))}${line('Projekt', t.proj)}${line('Ausgelegt für', t.forWho)}${t.split ? line('Teil von', `${euro(t.split.total)} · ${B.partsOf(db, t).length} Teile`) : ''}${(t.splits ?? []).map(s => line(s.label, `${euro(s.cents)} · ${s.proj || M.monthName(s.month)}`))}</div>
-  ${ls.length ? html`<div class="card"><h2>Verrechnet</h2>${ls.map(l => { const o = db.map.get(l.exp === id ? l.inc : l.exp); return html`<div class="r"><span>${o.who || 'Ohne Namen'}<br><span class="s">${M.dateDe(o.date)} · ${o.note}</span></span><span class="num">${euro(l.cents)}</span><button class="ghost" data-act="unlink" data-id="${l.id}" data-tx="${id}">Lösen</button></div>`; })}<div class="r"><strong>Bleibt</strong><strong class="num">${euro(rest)}</strong></div></div>` : ''}
-  ${others.length ? html`<details class="card"><summary>Mit Eintrag verrechnen</summary><label>Eintrag<select id="other">${options(others.map(o => [o.id, `${M.dateDe(o.date)} · ${o.who || 'Ohne Namen'} · ${euro(db.rest.get(o.id))}${o.note ? ' · ' + o.note : ''}`]))}</select></label><button data-act="linkadd" data-id="${id}" style="margin-top:8px">Verrechnen</button></details>` : ''}
+  ${ls.length ? html`<div class="card"><h2>Verrechnet</h2>${ls.map(l => { const o = db.map.get(l.exp === id ? l.inc : l.exp); return html`<div class="r"><span>${o.who || 'Ohne Namen'}<br><span class="s">${M.dateDe(o.date)} · ${o.note}</span></span><span class="num">${euro(l.cents)}</span><button class="ghost" data-act="unlink" data-id="${l.id}" data-tx="${id}">Lösen</button></div>`; })}<div class="r"><strong>Bleibt</strong><strong class="num">${euro(rest)}</strong></div>${ls.length > 1 ? html`<button data-act="unlinkall" data-id="${id}" style="margin-top:8px">Alle lösen</button>` : ''}</div>` : ''}
   ${t.files?.length ? html`<div class="card"><h2>Belege</h2>${t.files.map(f => html`<button class="row" data-act="openfile" data-id="${f.id}" data-name="${f.name}">${f.name}</button>`)}</div>` : ''}
+  ${t.kind !== 'move' && rest > 0 ? html`<div class="seg"><button data-act="match" data-id="${id}">${t.kind === 'inc' ? 'Zahlungen zuordnen' : 'Mit Geldeingang verrechnen'}</button></div>` : ''}
   <div class="seg"><button class="main" data-act="edittx" data-id="${id}">Bearbeiten</button><button data-act="again" data-id="${id}">Noch einmal eintragen</button>${canSplit(t) ? html`<button data-act="split" data-id="${id}">Aufteilen</button>` : ''}${t.split && canJoin(t) ? html`<button data-act="unsplit" data-id="${id}">Wieder zusammenführen</button>` : ''}${t.kind === 'exp' && t.forWho && rest > 0 ? html`<button data-act="settle" data-id="${id}">${t.settled ? 'Wieder offen' : 'Als erledigt markieren'}</button>` : ''}${t.kind === 'exp' && t.who && ![...M.payments(db).values()].flat().some(x => x.id === id) ? html`<button data-act="txcontract" data-id="${id}">Als Vertrag anlegen</button>` : ''}</div>`);
 }
+
+// ---------- Zahlungen zuordnen: ein Geldeingang gegen viele Ausgaben oder umgekehrt ----------
+let pair = null;
+const openOf = n => db.tx.filter(t => t.forWho === n && openRest(t) > 0);
+const restOf = id => db.rest.get(id);
+// base = der Eintrag, dem zugeordnet wird. Ohne base wählt man den Geldeingang oben aus, 'none' heißt nur erledigt.
+function matchForm(base, person = '') {
+  const t = db.map.get(base); pair = { base, person, fixed: !!t, want: t?.kind === 'exp' ? 'inc' : 'exp', q: '', picks: new Set() };
+  const mine = x => person && x.who === person ? 0 : 1;
+  const incs = db.tx.filter(x => x.kind === 'inc' && x.cat !== 'Lohn' && restOf(x.id) > 0).sort((a, b) => mine(a) - mine(b) || (a.date < b.date ? 1 : -1));
+  show(html`<form data-form="match">${head(pair.want === 'inc' ? 'Mit Geldeingang verrechnen' : 'Zahlungen zuordnen')}
+  ${t ? html`<div class="card"><div class="r"><span>${t.who || 'Ohne Namen'}<br><span class="s">${M.dateDe(t.date)}${t.note ? ' · ' + t.note.slice(0, 80) : ''}</span></span><strong class="num">${euro(restOf(base))}</strong></div></div>`
+    : html`<label>Welches Geld hast du bekommen?<select name="mbase">${options([...incs.map(x => [x.id, `${euro(restOf(x.id))} · ${x.who || 'Ohne Namen'} · ${M.dateDe(x.date)}${x.note ? ' · ' + x.note.slice(0, 40) : ''}`]), ['none', 'Keins, nur als erledigt markieren']], '', 'Bitte wählen')}</select></label>`}
+  <p class="s">${pair.want === 'inc' ? 'Hak an, mit welchem Geld das bezahlt wurde.' : 'Hak alle Zahlungen an, die damit bezahlt sind.'}</p><div class="seg" id="mall"></div>
+  <label>Suchen<input id="mq" type="search" placeholder="Name, Zweck oder Betrag" autocomplete="off"></label><div class="mlist" id="mlist"></div>
+  <div class="foot"><div class="err" id="err" role="alert"></div><p class="s" id="msum" aria-live="polite"></p><button class="main" id="mgo" style="width:100%">Verrechnen</button></div></form>`); drawMatch();
+}
+function drawMatch() {
+  const { base, person, want, picks } = pair, t = db.map.get(base), q = pair.q.trim().toLowerCase(), none = base === 'none', at = t?.date ?? today();
+  if (none) for (const id of picks) if (!openRest(db.map.get(id))) picks.delete(id);
+  const who = person || (want === 'exp' ? t?.who : t?.forWho) || '', mine = x => who && (x.forWho === who || x.who === who) ? 0 : 1, far = x => Math.abs(M.days(x.date, at));
+  const hit = x => !q || [x.who, x.note, x.cat, x.proj, x.forWho, M.plain(restOf(x.id)), M.plain(x.cents)].join(' ').toLowerCase().includes(q);
+  const all = db.tx.filter(x => x.kind === want && x.cat !== 'Lohn' && restOf(x.id) > 0).sort((a, b) => mine(a) - mine(b) || far(a) - far(b));
+  const first = want === 'exp' ? all.filter(x => openRest(x)) : all.filter(x => !mine(x)), top = new Set(first.map(x => x.id)), other = none ? [] : all.filter(x => !top.has(x.id));
+  const row = x => html`<label class="r"><span><input type="checkbox" name="mt" value="${x.id}" ${picks.has(x.id) ? new Raw('checked') : ''}></span><span>${x.who || 'Ohne Namen'}<br><span class="s">${[M.dateDe(x.date), x.forWho && `für ${x.forWho}`, x.note.slice(0, 80)].filter(Boolean).join(' · ')}</span></span><span class="num">${euro(restOf(x.id))}</span></label>`;
+  const a = first.filter(hit), b = other.filter(x => hit(x) || picks.has(x.id)), few = b.filter((x, i) => i < 30 || picks.has(x.id));
+  $('#mlist').innerHTML = html`${a.length ? html`<h3>${want === 'exp' ? `Noch offen (${a.length})` : `Von ${who}`}</h3>${a.map(row)}` : ''}${few.length ? html`<h3>${want === 'exp' ? 'Andere Ausgaben' : 'Geldeingänge'}</h3>${few.map(row)}${few.length < b.length ? html`<p class="s">${b.length - few.length} weitere findest du über die Suche.</p>` : ''}` : ''}${!a.length && !few.length ? html`<p>Nichts gefunden.</p>` : ''}`;
+  const names = want === 'exp' ? [...new Set(first.map(x => x.forWho))].filter(n => openOf(n).length > 1) : [];
+  $('#mall').innerHTML = html`${names.map(n => { const l = openOf(n); return html`<button type="button" data-act="matchall" data-name="${n}" aria-pressed="${l.every(x => picks.has(x.id))}">Alle für ${n} (${l.length}) · ${euro(openSum(l))}</button>`; })}`;
+  matchSum();
+}
+const matchParts = () => M.allot(pair.base === 'none' ? Infinity : restOf(pair.base) ?? 0, [...pair.picks].map(id => ({ id, cents: restOf(id) })));
+function matchSum() {
+  const none = pair.base === 'none', n = pair.picks.size, sum = [...pair.picks].reduce((s, id) => s + restOf(id), 0), have = restOf(pair.base), left = have - sum;
+  $('#msum').textContent = !n ? 'Noch nichts angehakt.' : none ? `${n} ausgewählt, zusammen ${euro(sum)}. Sie zählen dann als deine eigenen Ausgaben.` : have === undefined ? `${n} ausgewählt, zusammen ${euro(sum)}.`
+    : `${n} ausgewählt, ${euro(sum)} von ${euro(have)}. ${left === 0 ? 'Geht genau auf.' : left > 0 ? (pair.want === 'exp' ? `${euro(left)} bleiben als Einnahme übrig.` : `${euro(left)} bleiben noch unbezahlt.`) : pair.want === 'exp' ? `Es fehlen ${euro(-left)}, die bei der zuletzt angehakten Zahlung offen bleiben.` : `${euro(-left)} vom Geldeingang bleiben übrig.`}`;
+  $('#mgo').textContent = none ? 'Als erledigt markieren' : 'Verrechnen'; fail('');
+}
+async function submitMatch() {
+  const { base, want, fixed, picks } = pair, n = picks.size;
+  if (!base) return fail('Bitte wähl oben zuerst das Geld aus, das du bekommen hast.');
+  if (!n) return fail('Bitte hak mindestens eine Zahlung an.');
+  if (base === 'none') { await save(...[...picks].map(id => ({ ...db.map.get(id), settled: true }))); dlg.close(); render(); return toast(n > 1 ? `${n} Zahlungen erledigt` : 'Zahlung erledigt'); }
+  const parts = matchParts(), over = parts.find(p => !p.cents);
+  if (over) return fail(`Für „${db.map.get(over.id).who || 'Ohne Namen'}“ ist nichts mehr übrig. Bitte nimm dort den Haken weg.`);
+  await save(...parts.map(p => { const [exp, inc] = want === 'exp' ? [p.id, base] : [base, p.id], id = `l:${exp}:${inc}`; return { id, type: 'link', exp, inc, cents: p.cents + (db.links.find(l => l.id === id)?.cents ?? 0), status: 'ok', auto: false }; }));
+  render(); if (fixed) txDetail(base); else dlg.close(); toast(n > 1 ? `${n} Zahlungen verrechnet` : 'Verrechnet');
+}
+document.addEventListener('change', e => {
+  if (!pair || !e.target.closest('[data-form=match]')) return;
+  if (e.target.name === 'mt') { pair.picks[e.target.checked ? 'add' : 'delete'](e.target.value); for (const b of dlg.querySelectorAll('[data-act=matchall]')) b.setAttribute('aria-pressed', openOf(b.dataset.name).every(x => pair.picks.has(x.id))); matchSum(); }
+  if (e.target.name === 'mbase') { pair.base = e.target.value; drawMatch(); }
+});
+document.addEventListener('input', e => { if (e.target.id === 'mq') { pair.q = e.target.value; drawMatch(); } });
 
 const KINDS = [['giro', 'Girokonto'], ['cash', 'Bargeld unterwegs'], ['home', 'Bargeld zuhause (verdeckt)'], ['savings', 'Tagesgeld oder Sparbuch'], ['depot', 'Depot']];
 const TITLE = { cat: 'Kategorie', project: 'Projekt', person: 'Person', place: 'Konto', plan: 'Sparplan', contract: 'Vertrag' };
@@ -1004,7 +1057,8 @@ const ACT = {
   look: d => { localStorage[d.k] = d.v; theme(); render(); $(`[data-act=look][data-k=${d.k}][data-v=${d.v}]`)?.focus(); },
   linkyes: async () => { const m = suggestions()[0]; if (m) await link(m); render(); toast('Verrechnet'); }, linkno: async () => { const m = suggestions()[0]; if (m) await link(m, 'nein'); render(); },
   unlink: async d => { await save({ ...recs[d.id], status: 'nein' }); render(); txDetail(d.tx); },
-  linkadd: async d => { const o = $('#other').value, t = db.map.get(d.id), [e, i] = t.kind === 'exp' ? [d.id, o] : [o, d.id]; await save({ id: `l:${e}:${i}`, type: 'link', exp: e, inc: i, cents: Math.min(db.rest.get(e), db.rest.get(i)), status: 'ok', auto: false }); render(); txDetail(d.id); },
+  match: d => matchForm(d.id ?? '', d.person ?? ''), matchall: d => { const l = openOf(d.name), on = l.some(t => !pair.picks.has(t.id)); for (const t of l) pair.picks[on ? 'add' : 'delete'](t.id); drawMatch(); },
+  unlinkall: async d => { const l = db.links.filter(l => l.exp === d.id || l.inc === d.id); if (!confirm(`${l.length} Verrechnungen lösen? Die Einträge selbst bleiben erhalten.`)) return; await save(...l.map(x => ({ ...recs[x.id], status: 'nein' }))); render(); txDetail(d.id); },
   settle: async d => { const t = db.map.get(d.id); await save({ ...t, settled: !t.settled }); render(); txDetail(d.id); },
   deltx: async d => { const t = db.map.get(d.id); if (!confirm('Diesen Eintrag mit Belegen löschen?')) return; await remove(t); for (const f of t.files ?? []) await S.delFile(f.id); dlg.close(); render(); toast('Gelöscht'); },
   budgets: budgetForm, budcat: d => go('list', { q: '', cat: d.cat, month: d.month }),
@@ -1022,7 +1076,7 @@ const ACT = {
   file: d => pickFile(!!d.cam, addFile), unfile: d => { form.files = form.files.filter(f => f.id !== d.id); drawFiles(); },
   openfile: async d => { const b = await billFile(db.tx.flatMap(t => t.files ?? []).find(f => f.id === d.id)); if (!b) return toast('Der Beleg ist gerade nicht erreichbar.'); download(d.name, b); },
 };
-const FORMS = { split: submitSplit, code: submitCode, ghkey: submitKey, bank: submitBank, tx: submitTx, edit: submitEdit, count: submitCount, budgets: submitBudgets, backup: submitBackup, restore: submitRestore, pin: submitPin, unlock: submitUnlock };
+const FORMS = { match: submitMatch, split: submitSplit, code: submitCode, ghkey: submitKey, bank: submitBank, tx: submitTx, edit: submitEdit, count: submitCount, budgets: submitBudgets, backup: submitBackup, restore: submitRestore, pin: submitPin, unlock: submitUnlock };
 const oops = e => { console.error(e); toast('Das hat nicht geklappt. Bitte noch einmal versuchen.'); };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) Promise.resolve().then(() => ACT[b.dataset.act](b.dataset, b)).catch(oops); });
 // Enter in einem Textfeld bestätigt nur das Feld und startet nicht den ganzen Import.

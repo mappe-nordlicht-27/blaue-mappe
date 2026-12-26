@@ -124,6 +124,8 @@ function related(inc, exp) {
   for (const w of a) if (b.has(w)) return true;
   return false;
 }
+// Verteilt einen Betrag der Reihe nach auf die gewählten Zahlungen. Die letzte bekommt, was übrig ist.
+export const allot = (amount, list) => list.map(x => { const cents = Math.min(x.cents, amount); amount -= cents; return { id: x.id, cents }; });
 // Sucht zu einer Einnahme passende Auslagen. auto = eindeutig, sonst nur ein Vorschlag.
 export function findMatch(db, inc) {
   const amount = db.rest.get(inc.id);
