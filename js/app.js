@@ -1,0 +1,918 @@
+import * as M from './model.js';
+import * as S from './store.js';
+import * as C from './crypto.js';
+import { TOPICS, findHelp, helpFor } from './help.js';
+import * as B from './bank.js';
+import * as O from './onedrive.js';
+
+const { euro } = M, $ = s => document.querySelector(s);
+const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
+const today = () => M.isoDate(new Date());
+const uid = () => crypto.randomUUID();
+let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
+let filter = { q: '', cat: '', month: '' }, limit = 60;
+const wide = matchMedia('(min-width:1000px)');
+const openCards = new Set(wide.matches ? ['cats', 'hist', 'plans', 'pcats'] : ['cats']);
+
+// ---------- Darstellung: alle eingesetzten Werte werden maskiert ----------
+class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
+const esc = v => v instanceof Raw ? v.s : Array.isArray(v) ? v.map(esc).join('') : v === false || v == null ? '' : String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const html = (s, ...v) => new Raw(s.reduce((o, p, i) => o + p + (i < v.length ? esc(v[i]) : ''), ''));
+const ICON = { help: 'M12 21a9 9 0 100-18 9 9 0 000 18M9.5 9.5a2.5 2.5 0 115 0c0 1.7-2.5 2-2.5 3.7M12 17h.01', start: 'M3 11l9-8 9 8M5 10v10h14V10', list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', plus: 'M12 5v14M5 12h14', projects: 'M3 6h6l2 2h10v11H3z', persons: 'M9 11a4 4 0 100-8 4 4 0 000 8M2 21a7 7 0 0114 0M16 3.5a4 4 0 010 7M18 14a7 7 0 014 7', close: 'M6 6l12 12M18 6L6 18', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', gear: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 15a3 3 0 100-6 3 3 0 000 6', eyeoff: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 15a3 3 0 100-6 3 3 0 000 6M4 20L20 4', left: 'M15 5l-7 7 7 7', right: 'M9 5l7 7-7 7' };
+const icon = n => html`<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[n]}"/></svg>`;
+const signed = c => (c < 0 ? '−' : '+') + euro(Math.abs(c));
+const bal = c => c === null ? '–' : (c < 0 ? '−' : '') + euro(Math.abs(c));
+const toast = t => { $('#toast').textContent = t; clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').textContent = '', 4500); };
+
+let track = null, imports = []; // imports: die letzten Bankimporte, nur auf diesem Gerät
+async function save(...list) {
+  const now = Date.now(), ch = {};
+  for (const r of list) ch[r.id] = { ...r, updatedAt: Math.max(now, (recs[r.id]?.updatedAt ?? 0) + 1) };
+  if (track) for (const id of Object.keys(ch)) track[id] ??= { before: recs[id] ?? null };
+  recs = await S.saveRecords(ch); db = M.build(recs);
+  channel?.postMessage('neu'); syncSoon();
+}
+const remove = r => save({ id: r.id, type: r.type, deleted: true });
+const channel = 'BroadcastChannel' in window ? new BroadcastChannel('finanzen') : null;
+if (channel) channel.onmessage = async () => { recs = await S.loadRecords(); db = M.build(recs); if (unlocked && !dlg.open) render(); };
+
+// ---------- Bausteine ----------
+const card = (key, title, body) => html`<details class="card" data-card="${key}" ${openCards.has(key) ? new Raw('open') : ''}><summary>${title}</summary>${body}</details>`;
+// Offen = für jemanden ausgelegt, noch nicht ganz zurückbekommen und nicht als erledigt markiert.
+const openRest = t => M.isLent(t) ? db.rest.get(t.id) : 0;
+const openSum = list => list.reduce((s, t) => s + openRest(t), 0);
+const openTag = c => c > 0 ? html`<span class="tag o">offen ${euro(c)}</span>` : '';
+function txRow(t) {
+  const rest = db.rest.get(t.id), move = t.kind === 'move', op = openRest(t), net = !move && rest !== t.cents && !op;
+  const name = move ? `${place(t.place)} → ${place(t.to)}` : t.who || 'Ohne Namen';
+  if (wide.matches) return html`<button class="row t ${op ? 'open' : ''}" data-act="tx" data-id="${t.id}"><span class="s">${M.dateDe(t.date)}</span><span>${name}</span><span class="s" title="${t.note}">${t.files?.length ? 'Beleg · ' : ''}${t.flag ? 'prüfen · ' : ''}${t.note}</span><span>${move ? 'Umgelegt' : t.cat}</span><span class="s x">${t.proj}</span><span class="s x">${move ? '' : place(t.place)}</span><span class="num">${move ? euro(t.cents) : signed(t.kind === 'inc' ? t.cents : -t.cents)}${net ? html`<br><span class="s">bleibt ${euro(rest)}</span>` : op ? html`<br>${openTag(op)}` : ''}</span></button>`;
+  return html`<button class="row ${op ? 'open' : ''}" data-act="tx" data-id="${t.id}"><span>${name}<br><span class="s">${M.dateDe(t.date)}${t.note ? ' · ' + (t.note.length > 100 ? t.note.slice(0, 100) + ' …' : t.note) : ''}</span><br>${move ? html`<span class="tag w">Umgelegt</span>` : html`<span class="tag">${t.cat}</span>`}${t.proj && html`<span class="tag w">${t.proj}</span>`}${t.files?.length ? html`<span class="tag w">Beleg</span>` : ''}${t.flag && html`<span class="tag w">prüfen</span>`}</span>
+  <span class="num" style="text-align:right">${move ? euro(t.cents) : signed(t.kind === 'inc' ? t.cents : -t.cents)}${net ? html`<br><span class="s">bleibt ${euro(rest)}</span>` : op ? html`<br>${openTag(op)}` : ''}</span></button>`;
+}
+const table = list => html`${wide.matches && list.length ? html`<div class="thead t"><span>Datum</span><span>Name</span><span>Zweck</span><span>Kategorie</span><span class="x">Projekt</span><span class="x">Konto</span><span class="num">Betrag</span></div>` : ''}${list.map(txRow)}`;
+const openFirst = list => { const o = list.filter(openRest); return o.length ? html`<h2 class="osum">Noch offen (${o.length}) ${openTag(openSum(o))}</h2>${table(o)}${o.length < list.length ? html`<h2 style="margin-top:24px">Alle weiteren</h2>${table(list.filter(t => !openRest(t)))}` : ''}` : table(list); };
+const place = id => db.places.find(p => p.id === id)?.name ?? '';
+const options = (list, sel, empty) => html`${empty !== undefined ? html`<option value="">${empty}</option>` : ''}${list.map(x => { const [v, n] = Array.isArray(x) ? x : [x, x]; return html`<option value="${v}" ${v === sel ? new Raw('selected') : ''}>${n}</option>`; })}`;
+const monthPick = () => html`<div class="r"><button class="ghost" data-act="month" data-n="-1" aria-label="Voriger Monat">${icon('left')}</button><h2>${M.monthName(month)}</h2><button class="ghost" data-act="month" data-n="1" aria-label="Nächster Monat">${icon('right')}</button></div>`;
+
+function chart() {
+  const list = [...Array(6)].map((_, i) => { const m = M.addMonth(month, i - 5); return { m, ...M.stats(db, l => l.month === m, true) }; });
+  const max = Math.max(1, ...list.flatMap(x => [x.inc, x.exp])), h = v => Math.round(v / max * 120);
+  const bar = (x, v, c) => v ? html`<path fill="${c}" d="M${x} 140v${-Math.max(h(v) - 4, 0)}q0-${Math.min(4, h(v))} 4-${Math.min(4, h(v))}h12q4 0 4 ${Math.min(4, h(v))}v${Math.max(h(v) - 4, 0)}z"/>` : '';
+  return html`<div class="s"><span class="key" style="background:var(--inc)"></span>Einnahmen &nbsp; <span class="key" style="background:var(--exp)"></span>Ausgaben</div>
+  <svg class="chart" viewBox="0 0 420 164" role="img" aria-label="Einnahmen und Ausgaben der letzten sechs Monate, Werte in der Tabelle darunter"><path d="M0 140.5h420" stroke="var(--l)"/>
+  ${list.map((x, i) => html`<g><title>${M.monthName(x.m)}: Einnahmen ${euro(x.inc)}, Ausgaben ${euro(x.exp)}</title><rect x="${i * 70}" width="70" height="164" fill="transparent"/>${bar(i * 70 + 14, x.inc, 'var(--inc)')}${bar(i * 70 + 36, x.exp, 'var(--exp)')}<text x="${i * 70 + 35}" y="157" text-anchor="middle">${M.monthShort(x.m)}</text></g>`)}</svg>
+  ${list.map(x => html`<div class="r s"><span>${M.monthName(x.m)}</span><span class="num">${euro(x.inc)} / ${euro(x.exp)}</span></div>`)}`;
+}
+
+// Aussehen gilt nur für dieses Gerät und liegt deshalb nicht bei den Finanzdaten.
+const LOOK = { theme: 'Helligkeit', accent: 'Farbe', size: 'Schriftgröße' };
+
+// Verdeckte Konten: gilt nur für dieses Gerät. "Bargeld zuhause" ist nach jedem Start wieder verdeckt.
+const hiddenIds = () => { try { return new Set(JSON.parse(localStorage.hidden ?? '[]')); } catch { return new Set(); } };
+const isHidden = p => p.kind === 'home' ? !showHome : hiddenIds().has(p.id);
+const allHidden = list => list.length > 0 && list.every(isHidden);
+const MASK = html`<span class="mask" role="img" aria-label="verdeckt">••••••</span>`;
+const placeBal = p => isHidden(p) ? MASK : bal(M.balance(db, p.id));
+const eye = (off, what, id) => html`<button class="ghost eye" data-act="${id ? 'hide' : 'hideall'}" ${id ? new Raw(html`data-id="${id}"`.s) : ''} aria-label="${what} ${off ? 'zeigen' : 'verdecken'}" title="${off ? 'Zeigen' : 'Verdecken'}">${icon(off ? 'eyeoff' : 'eye')}</button>`;
+function setHidden(list, off) {
+  const ids = hiddenIds();
+  for (const p of list) if (p.kind === 'home') showHome = !off; else ids[off ? 'add' : 'delete'](p.id);
+  localStorage.hidden = JSON.stringify([...ids]); render();
+}
+
+// ---------- Seiten ----------
+function suggestions() {
+  const from = M.isoDate(new Date(Date.now() - 90 * 864e5));
+  return db.tx.filter(t => t.kind === 'inc' && t.date >= from).map(t => M.findMatch(db, t)).filter(Boolean);
+}
+const PAGES = {
+  start() {
+    const now = today().slice(0, 7), a = M.available(db, now), st = M.stats(db, l => l.month === month, true), home = db.places.filter(p => p.kind === 'home'), shut = allHidden(db.places.filter(p => M.LIQUID.includes(p.kind)));
+    const sug = suggestions(), max = st.cats[0]?.[1] ?? 1, left = st.inc - st.exp;
+    return html`${imp ? html`<div class="card r"><span>Angefangener Bankimport<br><span class="s">${[...imp.list, ...imp.depots].map(l => l.name).filter((n, i, a) => a.indexOf(n) === i).join(', ')} · noch nicht übernommen</span></span><span class="seg" style="margin:0">${impButtons()}</span></div>` : ''}<div class="cols"><div><div class="r"><span class="s">Frei verfügbar</span><span class="r" style="gap:0">${db.places.length > 0 && eye(allHidden(db.places), 'Alle Kontostände')}<button class="ghost mob" data-act="go" data-page="settings" aria-label="Einstellungen">${icon('gear')}</button></span></div>
+    ${a.known ? html`<div class="big num ${a.free < 0 && !shut ? 'neg' : ''}">${shut ? MASK : bal(a.free)}</div>` : html`<p>Trag einmal ein, wie viel Geld du gerade hast.</p><button class="main" data-act="counts">Stand eintragen</button>`}
+    ${a.known && html`<div style="margin-top:8px">${db.places.filter(p => M.LIQUID.includes(p.kind)).map(p => html`<div class="r s"><span>${p.name}</span><span class="num">${placeBal(p)}</span></div>`)}${a.reserved > 0 && html`<div class="r s"><span>Vorgemerkt für Sparpläne</span><span class="num">−${euro(a.reserved)}</span></div>`}</div>`}
+    ${home.map(p => html`<div class="card r"><span>${p.name}</span><span class="r"><span class="num">${placeBal(p)}</span>${eye(isHidden(p), p.name, p.id)}</span></div>`)}
+    ${sug[0] && html`<div class="card"><h2>Gehört das zusammen?</h2><p class="s">${sug[0].parts.map(p => `${p.exp.who} ${euro(p.exp.cents)} (${M.dateDe(p.exp.date)})`).join(' + ')} und ${euro(sug[0].inc.cents)} von ${sug[0].inc.who || 'unbekannt'} (${M.dateDe(sug[0].inc.date)}${sug[0].inc.note ? ', ' + sug[0].inc.note : ''})</p><div class="seg"><button data-act="linkyes">Ja, verrechnen</button><button data-act="linkno">Nein</button></div>${sug.length > 1 && html`<p class="s">${sug.length - 1} weitere danach</p>`}</div>`}${openSum(db.tx) > 0 && html`<button class="card row open" data-act="showopen"><span>Noch offen für dich<br><span class="s">${db.tx.filter(openRest).length} Auslagen</span></span>${openTag(openSum(db.tx))}</button>`}${syncHint()}${backupHint()}</div>
+    <div><div class="card">${monthPick()}<div class="r"><span>Übrig</span><strong class="num ${left < 0 ? 'neg' : ''}">${signed(left)}</strong></div><div class="r s"><span>Einnahmen</span><span class="num">${euro(st.inc)}</span></div><div class="r s"><span>Ausgaben</span><span class="num">${euro(st.exp)}</span></div>${st.lent > 0 && html`<button class="cat s lent" data-act="lent"><span class="r"><span>Ausgelegt, noch offen</span><span class="num">${euro(st.lent)}</span></span></button>`}${month === now && !st.wage && html`<p class="s">Lohn noch offen. Er zählt hier, sobald er da ist.</p>`}</div>
+    ${card('cats', 'Ausgaben nach Kategorie', st.cats.length ? st.cats.map(([n, v]) => html`<button class="cat" data-act="cat" data-cat="${n}"><span class="r"><span>${n}</span><span class="num">${euro(v)}</span></span><span class="bar" style="display:block"><i style="width:${Math.max(1, Math.round(v / max * 100))}%"></i></span></button>`) : html`<p class="s">In diesem Monat gibt es noch keine Ausgaben.</p>`)}
+    </div><div>${card('hist', 'Verlauf', chart())}
+    ${card('plans', 'Rücklagen und Sparpläne', plans(now))}</div></div>`;
+  },
+  list() {
+    const q = filter.q.toLowerCase();
+    const inMonth = t => !filter.month || (t.kind === 'move' ? t.month === filter.month : t.month === filter.month || (t.splits ?? []).some(s => s.month === filter.month));
+    const allOpen = db.tx.filter(openRest), list = db.tx.filter(t => (!filter.open || openRest(t)) && (!filter.cat || t.cat === filter.cat) && inMonth(t) && (!q || [t.who, t.note, t.cat, t.proj, t.forWho, t.flag && 'prüfen', M.plain(t.cents)].join(' ').toLowerCase().includes(q)));
+    return html`<div class="r"><h1>Einträge</h1>${impButtons()}<button data-act="bank">Bank-CSV laden</button></div>${imports.length ? html`<div class="seg">${undoButton()}</div>` : ''}<div class="filters"><label>Suchen<input id="q" type="search" value="${filter.q}" placeholder="Laden, Zweck, Betrag oder „prüfen“"></label>
+    <div class="r"><label style="flex:1">Kategorie<select id="fcat">${options([...new Set(db.cats.map(c => c.name))], filter.cat, 'Alle')}</select></label><label style="flex:1">Monat<select id="fmonth">${options([...new Set(db.tx.map(t => t.month))].sort().reverse().map(m => [m, M.monthName(m)]), filter.month, 'Alle')}</select></label></div></div>
+    ${allOpen.length || filter.open ? html`<div class="seg"><button data-act="onlyopen" aria-pressed="${!!filter.open}">Nur offene (${allOpen.length}) ${openTag(openSum(allOpen))}</button></div>` : ''}<p class="s">${list.length} Einträge</p><div>${table(list.slice(0, limit))}</div>${list.length > limit && html`<button data-act="more">Mehr anzeigen</button>`}${!list.length && html`<p>Nichts gefunden.</p>`}`;
+  },
+  projects() {
+    if (detail) return projectPage(detail);
+    return html`<div class="r"><h1>Projekte</h1><button data-act="edit" data-type="project">Neues Projekt</button></div><div class="tiles">${db.projects.map(p => { const s = M.stats(db, l => l.proj === p.name), o = openSum(db.tx.filter(t => t.proj === p.name)); return html`<button class="row ${o ? 'open' : ''}" data-act="detail" data-id="${p.name}"><span>${p.name}<br><span class="s">Ausgaben ${euro(s.exp)}${s.inc ? ` · Einnahmen ${euro(s.inc)}` : ''}</span></span><span class="num" style="text-align:right">${signed(s.inc - s.exp)}${o ? html`<br>${openTag(o)}` : ''}</span></button>`; })}</div>`;
+  },
+  persons() {
+    if (detail) return personPage(detail);
+    return html`<div class="r"><h1>Personen</h1><button data-act="edit" data-type="person">Neue Person</button></div><div class="tiles">${db.persons.map(p => { const o = owed(p.name); return html`<button class="row ${o ? 'open' : ''}" data-act="detail" data-id="${p.name}"><span>${p.name}</span><span class="num">${openTag(o)}</span></button>`; })}</div>`;
+  },
+  settings() {
+    const look = (k, std, list) => html`<div class="seg" role="group" aria-label="${LOOK[k]}">${list.map(([v, n]) => html`<button data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${(localStorage[k] ?? std) === v}">${k === 'accent' && html`<span class="dot" data-accent="${v}"></span>`}${n}</button>`)}</div>`;
+    return html`<div class="r"><h1>Einstellungen</h1><button data-act="help">Hilfe</button></div><div class="masonry">
+    <div class="card"><div class="r"><h2>Konten und Bargeld</h2>${db.places.length > 0 && eye(allHidden(db.places), 'Alle Kontostände')}</div>${db.places.map(p => html`<div class="acct"><button class="row" data-act="edit" data-type="place" data-id="${p.id}"><span>${p.name}</span><span class="num">${placeBal(p)}</span></button>${eye(isHidden(p), p.name, p.id)}</div>`)}<div class="seg"><button data-act="counts">Stand eintragen</button><button data-act="edit" data-type="place">Neues Konto</button></div></div>
+    <div class="card"><h2>Bankumsätze</h2><p class="s">Exportiere die Umsätze im Online-Banking als CSV und lade die Datei hier. Sie wird nur auf diesem Gerät gelesen.</p>${M.bankUntil(db).map(([p, d]) => html`<div class="r s"><span>${p}</span><span>Umsätze bis ${M.dateDe(d)}</span></div>`)}<div class="seg">${impButtons()}<button data-act="bank">Bank-CSV laden</button>${undoButton()}</div></div>
+    <div class="card"><div class="r"><h2>Kategorien</h2><button class="add" data-act="edit" data-type="cat" aria-label="Neue Kategorie" title="Neue Kategorie">${icon('plus')}</button></div>${['exp', 'inc'].map(k => html`<p class="s">${k === 'exp' ? 'Ausgaben' : 'Einnahmen'}</p><div class="seg">${db.cats.filter(c => c.kind === k).map(c => html`<button data-act="edit" data-type="cat" data-id="${c.id}">${c.name}</button>`)}</div>`)}</div>
+    <div class="card"><h2>Aussehen</h2><p class="s">Helligkeit</p>${look('theme', 'auto', [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']])}<p class="s">Farbe</p>${look('accent', 'blue', [['blue', 'Blau'], ['teal', 'Türkis'], ['green', 'Grün'], ['violet', 'Violett'], ['pink', 'Pink']])}<p class="s">Schriftgröße</p>${look('size', 'm', [['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']])}</div>
+    <div class="card"><h2>PIN</h2><p class="s">Sperrt die App beim Öffnen und nach fünf Minuten im Hintergrund.</p><div class="seg"><button data-act="pin">${pinSet ? 'PIN ändern' : 'PIN festlegen'}</button>${pinSet && html`<button data-act="pinoff">PIN entfernen</button>`}</div></div>
+    <div class="card"><h2>Sicherung</h2><p class="s">Speichert alle Einträge und Belege verschlüsselt in einer Datei.</p><div class="seg"><button data-act="backup">Sicherung speichern</button><button data-act="restore">Datei laden</button></div></div>
+    <div class="card"><h2>OneDrive und Handy</h2>${syncCard()}</div></div>`;
+  },
+};
+function plans(now) {
+  return html`${db.places.filter(p => ['savings', 'depot'].includes(p.kind)).map(p => html`<div class="r" style="margin-bottom:10px"><span>${p.name}</span><span class="num">${placeBal(p)}</span></div>`)}${db.plans.map(p => { const shut = db.places.some(x => x.id === p.to && isHidden(x)), saved = M.planSaved(db, p), done = M.planBooked(db, p, now); return html`<div style="margin-bottom:14px"><button class="cat" data-act="edit" data-type="plan" data-id="${p.id}"><span class="r"><span>${p.name}</span><span class="num">${shut ? MASK : euro(saved)}${p.goal ? ` von ${euro(p.goal)}` : ''}</span></span>${p.goal > 0 && !shut && html`<span class="bar" style="display:block"><i style="width:${Math.min(100, Math.round(saved / p.goal * 100))}%"></i></span>`}</button><div class="r s"><span>${euro(p.monthly)} im Monat, ${place(p.from)} → ${place(p.to)}${p.paused ? ', pausiert' : ''}</span>${p.paused ? '' : (p.start ?? '') > now ? html`<span>ab ${M.monthName(p.start)}</span>` : done ? html`<span>ausgeführt</span>` : html`<button data-act="planrun" data-id="${p.id}">Ausgeführt</button>`}</div></div>`; })}${!db.plans.length && html`<p class="s">Hier legst du deine monatlichen Sparpläne an. Sie werden vom freien Geld abgezogen.</p>`}<button data-act="edit" data-type="plan">Neuer Sparplan</button>`;
+}
+const owedTx = n => db.tx.filter(t => t.kind === 'exp' && t.forWho === n && !t.settled && db.rest.get(t.id) > 0);
+const owed = n => owedTx(n).reduce((s, t) => s + db.rest.get(t.id), 0);
+const back = () => html`<button class="x-close" data-act="back" aria-label="Zurück">${icon('left')}</button>`;
+function projectPage(n) {
+  const s = M.stats(db, l => l.proj === n), list = db.tx.filter(t => t.proj === n || (t.splits ?? []).some(x => x.proj === n)), spesen = db.tx.flatMap(t => (t.splits ?? []).filter(x => x.proj === n)).reduce((a, x) => a + x.cents, 0);
+  return html`<div class="r">${back()}<h1 style="flex:1">${n}</h1><button data-act="edit" data-type="project" data-id="${db.projects.find(p => p.name === n)?.id}">Bearbeiten</button></div>
+  <div class="side"><div><div class="card"><div class="r"><span>${s.inc >= s.exp ? 'Übrig' : 'Selbst bezahlt'}</span><strong class="num">${euro(Math.abs(s.inc - s.exp))}</strong></div><div class="r s"><span>Ausgaben</span><span class="num">${euro(s.exp)}</span></div><div class="r s"><span>Einnahmen</span><span class="num">${euro(s.inc)}</span></div>${spesen > 0 && html`<div class="r s"><span>davon Spesen</span><span class="num">${euro(spesen)}</span></div>`}${openSum(list) > 0 && html`<div class="r" style="margin-top:6px"><span>Noch offen</span>${openTag(openSum(list))}</div>`}</div>
+  <div class="seg"><button data-act="report" data-by="proj" data-id="${n}">Abrechnung als PDF</button></div>
+  ${card('pcats', 'Nach Kategorie', s.cats.map(([c, v]) => html`<div class="r"><span>${c}</span><span class="num">${euro(v)}</span></div>`))}</div><div>${openFirst(list)}</div></div>`;
+}
+function personPage(n) {
+  const list = db.tx.filter(t => t.who === n || t.forWho === n), ids = new Set(list.map(t => t.id)), o = owed(n);
+  const got = list.filter(t => t.kind === 'inc' && t.who === n).reduce((s, t) => s + t.cents, 0);
+  const spent = db.links.filter(l => ids.has(l.inc)).reduce((s, l) => s + l.cents, 0);
+  return html`<div class="r">${back()}<h1 style="flex:1">${n}</h1><button data-act="edit" data-type="person" data-id="${db.persons.find(p => p.name === n)?.id}">Bearbeiten</button></div>
+  <div class="side"><div><div class="card"><div class="r"><span>Von ${n} bekommen</span><span class="num">${euro(got)}</span></div><div class="r s"><span>davon mit Ausgaben verrechnet</span><span class="num">${euro(spent)}</span></div><div class="r s"><span>übrig als Einnahme</span><span class="num">${euro(got - spent)}</span></div><div class="r"><span>Noch offen für dich</span>${o ? openTag(o) : html`<span class="num">${euro(0)}</span>`}</div></div>
+  <div class="seg"><button data-act="report" data-by="forWho" data-id="${n}">Offene Auslagen als PDF</button></div></div><div>${openFirst(list)}</div></div>`;
+}
+// ---------- Verlauf: Vor und Zurück im Browser und am Handy ----------
+const snap = () => ({ page, detail, filter: { ...filter }, month, limit });
+const same = (a, b) => JSON.stringify({ ...a, y: 0 }) === JSON.stringify({ ...b, y: 0 });
+// Neue Seite als Schritt merken, die Scrollposition der alten bleibt erhalten.
+function visit(change) {
+  history.replaceState({ ...history.state, y: scrollY }, '');
+  const before = snap(); change();
+  if (!same(before, snap())) history.pushState(snap(), '');
+  render(); scrollTo(0, 0);
+}
+function restore(s) {
+  if (!s || !PAGES[s.page]) return;
+  ({ page, detail, month, limit } = s); filter = { ...s.filter };
+  const list = page === 'projects' ? db.projects : page === 'persons' ? db.persons : [];
+  if (detail && !list.some(x => x.name === detail)) detail = null;
+}
+let selfBack = false;
+addEventListener('popstate', e => {
+  // Zurück schließt zuerst nur die Hilfe, ein Import darunter bleibt offen.
+  if (helpDlg.open && !selfBack) { helpDlg.close(); history.pushState({ ...snap(), ...(dlg.open ? { dlg: true } : {}) }, ''); return; }
+  if (selfBack) { // Dialog wurde in der App geschlossen, die Seite darunter ist schon aktuell
+    selfBack = false; history.replaceState({ ...snap(), y: scrollY }, '');
+    if (dlg.open) history.pushState({ ...snap(), dlg: true }, '');
+    return;
+  }
+  if (dlg.open) dlg.close();
+  restore(e.state); history.replaceState({ ...snap(), y: e.state?.y ?? 0 }, '');
+  render(); scrollTo(0, e.state?.y ?? 0);
+});
+history.scrollRestoration = 'manual';
+
+function render() {
+  if (!unlocked) return;
+  if (!history.state?.dlg) history.replaceState({ ...snap(), y: history.state?.y ?? 0 }, '');
+  view.innerHTML = PAGES[page]();
+  nav.hidden = false;
+  nav.innerHTML = html`${[['start', 'Start'], ['list', 'Einträge'], ['plus'], ['projects', 'Projekte'], ['persons', 'Personen'], ...(wide.matches ? [['help', 'Hilfe'], ['settings', 'Einstellungen']] : [])].map(([k, n]) => k === 'help' ? html`<button class="set" data-act="help">${icon('help')}${n}</button>` : k === 'plus' ? html`<button class="plus" data-act="new" aria-label="Neuer Eintrag">${icon('plus')}</button>` : html`<button class="${k === 'settings' ? 'set' : ''}" data-act="go" data-page="${k}" ${page === k ? new Raw('aria-current="page"') : ''}>${icon(k === 'settings' ? 'gear' : k)}${n}</button>`)}`;
+}
+
+// ---------- Dialoge ----------
+function show(body, big = false) { dlg.innerHTML = body; dlg.classList.toggle('wide', big); if (dlg.open) return; dlg.showModal(); if (!history.state?.dlg && !selfBack) history.pushState({ ...snap(), dlg: true }, ''); }
+const codeBox = c => html`<div class="code r"><span>${c}</span><button type="button" class="x-close" data-act="copycode">${icon('copy')}Kopieren</button></div>`;
+const head = (t, help) => html`<div class="r head"><h2>${t}</h2>${help ? html`<button type="button" class="x-close" data-act="help" style="margin-left:auto">${icon('help')}Hilfe</button>` : ''}<button type="button" class="x-close" data-act="close">${icon('close')}Schließen</button></div>`;
+const val = n => dlg.querySelector(`[name="${n}"]`)?.value.trim() ?? '';
+// Gibt es in der Hilfe eine Lösung zur Meldung, steht der Weg dorthin gleich dabei.
+const helpLink = t => helpFor(t) ? html` <button type="button" class="fix" data-act="helpfor" data-msg="${t}">So behebst du das</button>` : '';
+const fail = t => { $('#err').innerHTML = html`${t}${t ? helpLink(t) : ''}`; };
+const problem = (title, list) => show(html`${head(title, true)}${list.map(e => html`<div class="card"><strong>${e.name}</strong><p>${e.text}</p>${helpLink(e.text)}</div>`)}`);
+// Eigene Meldungen sind schon verständlich, alles andere wird übersetzt.
+const errorText = e => e?.constructor === Error ? e.message : ['NotReadableError', 'NotFoundError', 'SecurityError'].includes(e?.name) ? 'Die Datei lässt sich gerade nicht öffnen.' : 'Beim Lesen der Datei ist ein unerwarteter Fehler aufgetreten.';
+const pressed = g => dlg.querySelector(`[data-group="${g}"] [aria-pressed=true]`)?.dataset.v;
+const seg = (g, list, sel) => html`<div class="seg" data-group="${g}">${list.map(([v, n]) => html`<button type="button" data-act="seg" data-v="${v}" aria-pressed="${v === sel}">${n}</button>`)}</div>`;
+
+let form = null;
+function txForm(t, isNew = !t) {
+  const last = localStorage.lastPlace;
+  t ??= { id: uid(), type: 'tx', kind: 'exp', cents: 0, date: today(), who: '', note: '', cat: '', place: db.places.some(p => p.id === last) ? last : db.places.find(p => M.LIQUID.includes(p.kind))?.id ?? '', proj: '', forWho: '' };
+  form = { t, isNew, files: [...(t.files ?? [])], added: [], touched: new Set(isNew ? [] : ['cat', 'proj', 'forWho']) };
+  show(html`<form data-form="tx">${head(isNew ? 'Neuer Eintrag' : 'Eintrag bearbeiten')}${seg('kind', [['exp', 'Ausgabe'], ['inc', 'Einnahme'], ['move', 'Umlegen']], t.kind)}
+  <input class="amount" name="cents" inputmode="decimal" aria-label="Betrag in Euro" placeholder="0,00" autocomplete="off" value="${t.cents ? M.plain(t.cents) : ''}"><div id="fields"></div>
+  <div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button>${!isNew && html`<button type="button" class="ghost bad" data-act="deltx" data-id="${t.id}" style="width:100%">Eintrag löschen</button>`}</form>`);
+  fields(t); if (isNew) dlg.querySelector('.amount').focus();
+}
+function keep() {
+  const t = { ...form.t, kind: pressed('kind') };
+  for (const k of ['date', 'who', 'note', 'cat', 'proj', 'forWho', 'to']) if (dlg.querySelector(`[name=${k}]`)) t[k] = val(k);
+  t.place = pressed('place') ?? (dlg.querySelector('[name=place]') ? val('place') : t.place);
+  return t;
+}
+function fields(t) {
+  const pay = db.places.filter(p => p.kind !== 'depot' && p.kind !== 'savings').map(p => [p.id, p.name]), all = db.places.map(p => [p.id, p.name]);
+  const split = (t.splits ?? []).find(s => s.proj && !s.month), wage = t.cat === 'Lohn';
+  const names = [...new Set([...db.persons.map(p => p.name), ...db.tx.slice(0, 400).map(x => x.who)])].filter(Boolean);
+  const often = form.isNew && t.kind === 'exp' && !t.who ? M.frequent(db, today()) : [];
+  $('#fields').innerHTML = t.kind === 'move' ? html`<label>Von<select name="place">${options(all, t.place, 'Bitte wählen')}</select></label><label>Nach<select name="to">${options(all, t.to, 'Bitte wählen')}</select></label><label>Datum<input type="date" name="date" value="${t.date}"></label><label>Notiz<input name="note" value="${t.note}"></label>`
+    : html`${often.length ? html`<span class="s">Häufig</span><div class="seg" style="margin-bottom:12px">${often.map(o => html`<button type="button" data-act="quick" data-who="${o.who}" data-cat="${o.cat}" data-place="${o.place}">${o.who}</button>`)}</div>` : ''}<span class="s">${t.kind === 'exp' ? 'Bezahlt aus' : 'Eingegangen auf'}</span>${seg('place', pay, t.place)}
+    <label>${t.kind === 'exp' ? 'Laden oder Person' : 'Von wem'}<input name="who" list="names" value="${t.who}" autocomplete="off"></label><datalist id="names">${names.map(n => html`<option value="${n}">`)}</datalist>
+    <label>Zweck und Kontext<textarea name="note" rows="2">${t.note}</textarea></label>
+    <label>${t.kind === 'exp' ? 'Gekauft am' : 'Bekommen am'}<input type="date" name="date" value="${t.date}"></label>
+    <label>Kategorie<select name="cat">${options(db.cats.filter(c => c.kind === t.kind).map(c => c.name), t.cat, 'Bitte wählen')}</select></label>
+    <div id="wage" ${wage ? '' : new Raw('hidden')}><label>Lohn für Monat<input type="month" name="month" value="${wage && t.month ? t.month : wageMonth(t.date)}"></label><div class="r"><label style="flex:1">Davon Spesen<input name="spesen" inputmode="decimal" value="${split ? M.plain(split.cents) : ''}" placeholder="0,00"></label><label style="flex:1">Für Projekt<select name="sproj">${options(db.projects.map(p => p.name), split?.proj, 'keins')}</select></label></div></div>
+    <label>Projekt<select name="proj">${options(db.projects.map(p => p.name), t.proj, 'keins')}</select></label>
+    ${t.kind === 'exp' && html`<label>Ausgelegt für<select name="forWho">${options(db.persons.map(p => p.name), t.forWho, 'niemanden')}</select></label>`}
+    <div class="seg"><button type="button" data-act="file" data-cam="1">Bon fotografieren</button><button type="button" data-act="file">Datei anhängen</button></div><div id="files"></div>`;
+  drawFiles();
+}
+const { wageMonth } = M;
+const drawFiles = () => { const f = $('#files'); if (f) f.innerHTML = html`${form.files.map(x => html`<div class="r s"><span>${x.name}</span><button type="button" class="ghost" data-act="unfile" data-id="${x.id}">Entfernen</button></div>`)}`; };
+function autofill() {
+  const s = M.suggest(db, { kind: pressed('kind'), who: val('who'), note: val('note') });
+  for (const k of ['cat', 'proj', 'forWho']) { const el = dlg.querySelector(`[name=${k}]`); if (el && !form.touched.has(k)) el.value = s[k] ?? ''; }
+  $('#wage')?.toggleAttribute('hidden', val('cat') !== 'Lohn');
+}
+function pickFile(cam, cb, accept = 'image/*,application/pdf', many = false) {
+  const i = Object.assign(document.createElement('input'), { type: 'file', accept: cam ? 'image/*' : accept, multiple: many });
+  if (cam) i.capture = 'environment';
+  i.onchange = () => i.files[0] && cb(many ? [...i.files] : i.files[0]); i.click();
+}
+async function shrink(file) {
+  if (!file.type.startsWith('image/')) return file;
+  try {
+    const b = await createImageBitmap(file), k = Math.min(1, 1800 / Math.max(b.width, b.height)), c = document.createElement('canvas');
+    c.width = b.width * k; c.height = b.height * k; c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+    return await new Promise(r => c.toBlob(x => r(x ?? file), 'image/jpeg', 0.82));
+  } catch { return file; }
+}
+async function addFile(file) {
+  if (!/^image\/|^application\/pdf$/.test(file.type)) return fail('Bitte ein Bild oder eine PDF-Datei wählen.');
+  const f = { id: uid(), name: file.name, type: file.type.startsWith('image/') ? 'image/jpeg' : file.type };
+  const blob = await shrink(file); f.type = blob.type || f.type;
+  await S.putFile(f.id, blob); form.files.push(f); form.added.push(f.id); drawFiles();
+}
+async function submitTx() {
+  const t = keep(), cents = M.parseAmount(val('cents'));
+  if (!cents) return fail('Bitte einen Betrag eingeben, zum Beispiel 12,50.');
+  if (!/^\d{4}-\d\d-\d\d$/.test(t.date)) return fail('Bitte ein Datum wählen.');
+  t.cents = cents; t.created = form.isNew ? Date.now() : t.created;
+  const old = form.t;
+  if (t.kind === 'move') {
+    if (!t.place || !t.to || t.place === t.to) return fail('Bitte zwei verschiedene Orte wählen.');
+    Object.assign(t, { month: t.date.slice(0, 7), cat: '', proj: '', forWho: '', who: '' }); delete t.splits;
+  } else {
+    if (!t.cat) return fail('Bitte eine Kategorie wählen.');
+    delete t.to; delete t.plan;
+    let splits = (old.splits ?? []).filter(s => s.month);
+    if (t.kind === 'inc' && t.cat === 'Lohn') {
+      t.month = val('month') || t.date.slice(0, 7);
+      const text = val('spesen'), sp = M.parseAmount(text);
+      if (text && sp === null) return fail('Die Spesen sind kein gültiger Betrag.');
+      if (sp > cents) return fail('Die Spesen können nicht höher als der Lohn sein.');
+      if (sp && !val('sproj')) return fail('Bitte wählen, zu welchem Projekt die Spesen gehören.');
+      if (sp) splits.push({ cents: sp, proj: val('sproj'), label: 'Verpflegungszuschuss' });
+    } else { splits = []; t.month = old.month && old.date === t.date ? old.month : t.date.slice(0, 7); }
+    if (splits.length) t.splits = splits; else delete t.splits;
+    if (t.kind === 'inc') t.forWho = '';
+  }
+  t.files = form.files; delete t.flag;
+  if (t.place) localStorage.lastPlace = t.place;
+  await save(t);
+  for (const f of old.files ?? []) if (!form.files.some(x => x.id === f.id)) await S.delFile(f.id);
+  for (const id of form.added) if (!form.files.some(x => x.id === id)) await S.delFile(id);
+  form = null; dlg.close();
+  const m = t.kind === 'inc' ? M.findMatch(db, db.map.get(t.id)) : null;
+  if (m?.auto) { await link(m); toast(`Verrechnet mit ${m.parts.map(p => p.exp.who).join(' und ')}`); } else toast('Gespeichert');
+  render();
+}
+const link = (m, status = 'ok') => save(...m.parts.map(p => ({ id: `l:${p.exp.id}:${m.inc.id}`, type: 'link', exp: p.exp.id, inc: m.inc.id, cents: p.cents, status, auto: m.auto })));
+
+// ---------- Hilfe (feste Texte, keine KI). Eigenes Fenster, damit ein offener Import darunter stehen bleibt ----------
+const topic = (t, open) => html`<details class="card" ${open ? new Raw('open') : ''}><summary>${t.q}</summary>${t.a.length > 1 ? html`<ol>${t.a.map(s => html`<li>${s}</li>`)}</ol>` : html`<p>${t.a[0]}</p>`}${t.n ? html`<p class="s">${t.n}</p>` : ''}</details>`;
+function helpList(q, first) {
+  const hits = first ? [first] : findHelp(q), groups = [...new Set(TOPICS.map(t => t.g))];
+  $('#helplist').innerHTML = html`${hits.map((t, i) => topic(t, !i))}${q.trim() && !hits.length ? html`<p>Dazu habe ich noch keine Antwort. Versuch es mit einem einzelnen Stichwort oder schau in die Themen.</p>` : ''}${first ? html`<button data-act="helpall" style="margin-top:12px">Alle Themen zeigen</button>` : ''}${hits.length ? '' : groups.map(g => html`<h3>${g}</h3>${TOPICS.filter(t => t.g === g).map(t => topic(t))}`)}`;
+}
+function helpView(first) {
+  helpDlg.innerHTML = html`<div class="r head"><h2>Hilfe</h2><button type="button" class="x-close" data-act="helpclose">${icon('close')}Schließen</button></div><label>Was möchtest du wissen?<input id="helpq" type="search" autocomplete="off" placeholder="Zum Beispiel: Wie verbuche ich einen Sparbrief?"></label><p class="s">Feste Antworten ohne KI. Die Hilfe liest weder deine Einträge noch deine Kontostände.</p><div id="helplist"></div>`;
+  helpList('', first); if (!helpDlg.open) helpDlg.showModal(); if (!first) $('#helpq').focus();
+}
+function txDetail(id) {
+  const t = db.map.get(id); if (!t) return;
+  const ls = db.links.filter(l => l.exp === id || l.inc === id), rest = db.rest.get(id);
+  const others = t.kind === 'move' || !rest ? [] : db.tx.filter(x => x.kind === (t.kind === 'inc' ? 'exp' : 'inc') && x.cat !== 'Lohn' && db.rest.get(x.id) > 0 && Math.abs(M.days(x.date, t.date)) <= 120).sort((a, b) => Math.abs(M.days(a.date, t.date)) - Math.abs(M.days(b.date, t.date)));
+  const line = (a, b) => b ? html`<div class="r"><span class="s">${a}</span><span style="text-align:right">${b}</span></div>` : '';
+  show(html`${head(t.kind === 'move' ? 'Umgelegt' : t.who || 'Ohne Namen')}<div class="big num">${euro(t.cents)}</div>${openRest(t) > 0 && html`<p class="tag o" style="font-size:.9375rem;padding:4px 10px">Noch offen von ${t.forWho}: ${euro(openRest(t))}</p>`}${t.flag && html`<p class="tag w">Bitte prüfen: ${t.flag}</p>`}
+  <div class="card">${line('Datum', M.dateDe(t.date))}${Object.entries(t.bank ?? {}).map(([p, b]) => line('Gebucht', `${M.dateDe(b.date)} · ${place(p)}`))}${line('Zweck', t.note)}${line('Kategorie', t.cat)}${t.kind !== 'move' && t.month !== t.date.slice(0, 7) ? line('Zählt zu', M.monthName(t.month)) : ''}${line(t.kind === 'inc' ? 'Auf' : 'Aus', place(t.place))}${line('Nach', place(t.to))}${line('Projekt', t.proj)}${line('Ausgelegt für', t.forWho)}${t.split ? line('Teil von', `${euro(t.split.total)} · ${B.partsOf(db, t).length} Teile`) : ''}${(t.splits ?? []).map(s => line(s.label, `${euro(s.cents)} · ${s.proj || M.monthName(s.month)}`))}</div>
+  ${ls.length ? html`<div class="card"><h2>Verrechnet</h2>${ls.map(l => { const o = db.map.get(l.exp === id ? l.inc : l.exp); return html`<div class="r"><span>${o.who || 'Ohne Namen'}<br><span class="s">${M.dateDe(o.date)} · ${o.note}</span></span><span class="num">${euro(l.cents)}</span><button class="ghost" data-act="unlink" data-id="${l.id}" data-tx="${id}">Lösen</button></div>`; })}<div class="r"><strong>Bleibt</strong><strong class="num">${euro(rest)}</strong></div></div>` : ''}
+  ${others.length ? html`<details class="card"><summary>Mit Eintrag verrechnen</summary><label>Eintrag<select id="other">${options(others.map(o => [o.id, `${M.dateDe(o.date)} · ${o.who || 'Ohne Namen'} · ${euro(db.rest.get(o.id))}${o.note ? ' · ' + o.note : ''}`]))}</select></label><button data-act="linkadd" data-id="${id}" style="margin-top:8px">Verrechnen</button></details>` : ''}
+  ${t.files?.length ? html`<div class="card"><h2>Belege</h2>${t.files.map(f => html`<button class="row" data-act="openfile" data-id="${f.id}" data-name="${f.name}">${f.name}</button>`)}</div>` : ''}
+  <div class="seg"><button class="main" data-act="edittx" data-id="${id}">Bearbeiten</button><button data-act="again" data-id="${id}">Noch einmal eintragen</button>${canSplit(t) ? html`<button data-act="split" data-id="${id}">Aufteilen</button>` : ''}${t.split && canJoin(t) ? html`<button data-act="unsplit" data-id="${id}">Wieder zusammenführen</button>` : ''}${t.kind === 'exp' && t.forWho && rest > 0 ? html`<button data-act="settle" data-id="${id}">${t.settled ? 'Wieder offen' : 'Als erledigt markieren'}</button>` : ''}</div>`);
+}
+
+const KINDS = [['giro', 'Girokonto'], ['cash', 'Bargeld unterwegs'], ['home', 'Bargeld zuhause (verdeckt)'], ['savings', 'Tagesgeld oder Sparbuch'], ['depot', 'Depot']];
+const TITLE = { cat: 'Kategorie', project: 'Projekt', person: 'Person', place: 'Konto', plan: 'Sparplan' };
+let editing = null;
+function editForm(type, id) {
+  const r = recs[id] && !recs[id].deleted ? recs[id] : null; editing = { type, r };
+  const pl = db.places.map(p => [p.id, p.name]);
+  show(html`<form data-form="edit">${head(`${TITLE[type]} ${r ? 'bearbeiten' : 'anlegen'}`)}<label>Name<input name="name" value="${r?.name}" autocomplete="off"></label>
+  ${type === 'cat' && !r && seg('ckind', [['exp', 'Ausgabe'], ['inc', 'Einnahme']], 'exp')}${type === 'place' && html`<label>Art<select name="kind">${options(KINDS, r?.kind ?? 'giro')}</select></label>${!r && html`<label>Stand heute, wenn du ihn weißt<input name="count" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>`}`}
+  ${type === 'plan' && html`<label>Betrag pro Monat<input name="monthly" inputmode="decimal" value="${r ? M.plain(r.monthly) : ''}" placeholder="50,00"></label><label>Ziel, falls es eins gibt<input name="goal" inputmode="decimal" value="${r?.goal ? M.plain(r.goal) : ''}"></label><label>Schon gespart<input name="saved" inputmode="decimal" value="${r?.saved ? M.plain(r.saved) : ''}"></label><label>Von<select name="from">${options(pl, r?.from ?? (db.places.find(p => p.id === 'place:ing') ?? db.places.find(p => p.kind === 'giro'))?.id)}</select></label><label>Nach<select name="to">${options(pl, r?.to ?? db.places.find(p => p.kind === 'depot')?.id)}</select></label>${!r && html`<label class="r">Diesen Monat schon abgebucht<input type="checkbox" name="already"></label>`}<label class="r">Pausiert<input type="checkbox" name="paused" ${r?.paused ? new Raw('checked') : ''}></label>`}
+  <div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button>${r && html`<button type="button" class="ghost bad" data-act="deledit" style="width:100%">Löschen</button>`}</form>`);
+}
+async function submitEdit() {
+  const { type, r } = editing, name = val('name');
+  if (!name) return fail('Bitte einen Namen eingeben.');
+  const kind = type === 'cat' ? r?.kind ?? pressed('ckind') : type === 'place' ? val('kind') : undefined;
+  if (Object.values(recs).some(x => !x.deleted && x.type === type && x.id !== r?.id && x.name === name && (type !== 'cat' || x.kind === kind))) return fail('Diesen Namen gibt es schon.');
+  const n = { ...(r ?? { id: uid(), type }), name }; if (kind) n.kind = kind;
+  if (type === 'plan') {
+    n.monthly = M.parseAmount(val('monthly')); n.goal = val('goal') ? M.parseAmount(val('goal')) : 0; n.saved = val('saved') ? M.parseAmount(val('saved')) : 0;
+    if (!n.monthly || n.goal === null || n.saved === null) return fail('Bitte gültige Beträge eingeben.');
+    n.from = val('from'); n.to = val('to'); n.paused = dlg.querySelector('[name=paused]').checked; n.start ??= M.addMonth(today().slice(0, 7), dlg.querySelector('[name=already]')?.checked ? 1 : 0);
+    if (!n.from || !n.to || n.from === n.to) return fail('Bitte zwei verschiedene Konten wählen.');
+  }
+  const out = [n], count = type === 'place' && !r ? val('count') : '';
+  if (count) {
+    const c = M.parseAmount(count.replace(/^[-−]/, ''));
+    if (c === null) return fail('Der Stand ist kein gültiger Betrag.');
+    out.push({ id: uid(), type: 'count', place: n.id, cents: /^[-−]/.test(count) ? -c : c, date: today(), created: Date.now() });
+  }
+  // Umbenennen gilt auch für alle vorhandenen Einträge.
+  if (r && r.name !== name) for (const t of db.tx) {
+    const c = { ...t };
+    if (type === 'cat' && t.kind === r.kind && t.cat === r.name) c.cat = name;
+    if (type === 'project') { if (t.proj === r.name) c.proj = name; if (t.splits) c.splits = t.splits.map(s => s.proj === r.name ? { ...s, proj: name } : s); }
+    if (type === 'person') { if (t.who === r.name) c.who = name; if (t.forWho === r.name) c.forWho = name; }
+    if (JSON.stringify(c) !== JSON.stringify(t)) out.push(c);
+  }
+  if (detail && detail === r?.name) detail = name;
+  await save(...out); dlg.close(); render(); toast('Gespeichert');
+}
+async function deleteEdit() {
+  const { type, r } = editing;
+  const used = db.tx.some(t => type === 'cat' ? t.kind === r.kind && t.cat === r.name : type === 'project' ? t.proj === r.name || (t.splits ?? []).some(s => s.proj === r.name) : type === 'place' ? t.place === r.id || t.to === r.id : false) || (type === 'place' && db.plans.some(p => p.from === r.id || p.to === r.id));
+  if (used) return fail('Wird noch in Einträgen verwendet und kann deshalb nicht gelöscht werden.');
+  if (type === 'cat' && r.name === 'Lohn') return fail('„Lohn“ braucht die App für die Monatszuordnung.');
+  if (!confirm(`„${r.name}“ löschen?`)) return;
+  await remove(r); detail = null; dlg.close(); render();
+}
+function countForm() {
+  show(html`<form data-form="count">${head('Stand eintragen')}<p class="s">Trag ein, was gerade wirklich da ist. Leere Felder bleiben unverändert. Beim Geldbeutel kannst du so auch nachzählen.</p>
+  ${db.places.map(p => { const b = M.balance(db, p.id); return html`<label>${p.name}${b !== null && !isHidden(p) ? ` (laut App ${bal(b)})` : ''}<input name="c_${p.id}" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>`; })}
+  <label class="r">Fehlendes Bargeld als „Bar, unbekannt“ buchen<input type="checkbox" name="book" checked></label><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button></form>`);
+}
+async function submitCount() {
+  const out = [], now = Date.now();
+  for (const p of db.places) {
+    const text = val('c_' + p.id); if (!text) continue;
+    const neg = /^[-−]/.test(text), c = M.parseAmount(text.replace(/^[-−]/, ''));
+    if (c === null) return fail(`Der Betrag bei ${p.name} ist ungültig.`);
+    const b = M.balance(db, p.id), diff = b === null ? 0 : b - c;
+    if (p.kind === 'cash' && diff > 0 && dlg.querySelector('[name=book]').checked) out.push({ id: uid(), type: 'tx', kind: 'exp', cents: diff, date: today(), month: today().slice(0, 7), who: 'Bar, unbekannt', note: 'Beim Nachzählen gefehlt', cat: db.cats.find(x => x.kind === 'exp' && x.name === 'Sonstiges')?.name ?? db.cats.find(x => x.kind === 'exp').name, place: p.id, proj: '', created: now });
+    out.push({ id: uid(), type: 'count', place: p.id, cents: neg ? -c : c, date: today(), created: now + 1 });
+  }
+  if (!out.length) return fail('Bitte mindestens einen Stand eintragen.');
+  await save(...out); dlg.close(); render(); toast('Stand gespeichert');
+}
+
+// ---------- Abgleich mit OneDrive ----------
+let link365 = { on: false, state: '', text: '' }, syncTimer;
+const syncHint = () => link365.on && ['login', 'code', 'fehler'].includes(link365.state) ? html`<div class="card"><h2>${link365.state === 'login' ? 'OneDrive neu verbinden' : link365.state === 'code' ? 'Code eingeben' : 'Noch nicht abgeglichen'}</h2><p class="s">${link365.text}</p><div class="seg"><button data-act="${link365.state === 'login' ? 'msin' : link365.state === 'code' ? 'codein' : 'syncnow'}">${link365.state === 'login' ? 'Anmelden' : link365.state === 'code' ? 'Code eingeben' : 'Erneut versuchen'}</button></div></div>` : '';
+function syncCard() {
+  if (!O.ready()) return html`<p class="s">Der Abgleich ist vorbereitet, aber noch nicht eingerichtet.</p>`;
+  if (!link365.on) return html`<p class="s">Gleicht Einträge und Belege verschlüsselt zwischen deinen Geräten ab.</p><div class="seg"><button data-act="msin">Mit OneDrive verbinden</button></div>`;
+  return html`<p class="s">${link365.text || 'Verbunden'}</p><div class="seg"><button data-act="syncnow">Jetzt abgleichen</button><button data-act="showcode">Code anzeigen</button><button data-act="msout">Trennen</button></div>`;
+}
+const syncSoon = (ms = 2500) => { if (!link365.on) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); };
+async function syncNow() {
+  if (!link365.on || !unlocked) return;
+  if (!navigator.onLine) { link365.state = 'offline'; link365.text = 'Offline. Der Abgleich folgt, sobald du Internet hast.'; return; }
+  const before = link365.state;
+  try {
+    const r = await O.sync(); recs = await S.loadRecords(); db = M.build(recs);
+    link365.state = 'ok'; link365.text = `Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
+    if (r.first && !dlg.open) codeInfo(r.code);
+    if (nav.hidden && db.cats.length) return enter();
+    if (!dlg.open && (r.changed || before !== 'ok' || page === 'settings')) refresh();
+  } catch (e) {
+    link365.state = e instanceof O.NeedLogin ? 'login' : e instanceof O.NeedCode ? 'code' : 'fehler';
+    link365.text = link365.state === 'login' ? 'Deine Microsoft-Anmeldung ist abgelaufen. Deine Einträge sind auf diesem Gerät gespeichert.' : e.message || 'Keine Verbindung zu OneDrive.';
+    if (link365.state === 'code' && !dlg.open) return codeForm(link365.text);
+    if (nav.hidden) return toast(link365.text);
+    if (!dlg.open) refresh();
+  }
+}
+// Neu zeichnen, ohne die Eingabe im Suchfeld zu unterbrechen.
+const refresh = () => { if (document.activeElement?.id !== 'q') render(); };
+const codeInfo = c => show(html`${head('Dein Code für weitere Geräte')}<p>Diesen Code gibst du am Handy einmal ein. Bewahre ihn sicher auf, zum Beispiel im Passwortmanager. Ohne ihn sind die Daten in OneDrive nicht lesbar.</p>${codeBox(c)}`);
+const codeForm = t => show(html`<form data-form="code">${head('Code eingeben')}<p>${t}</p><p class="s">Du findest ihn am PC unter Einstellungen → OneDrive und Handy → Code anzeigen.</p><label>Code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Weiter</button></form>`);
+async function submitCode() {
+  if (!O.validCode(val('code'))) return fail('Der Code hat 24 Zeichen, zum Beispiel ABCD-2345-…');
+  await S.setMeta('code', C.clean(val('code')).match(/.{4}/g).join('-')); dlg.close(); await syncNow();
+}
+async function billFile(f) { return await S.getFile(f.id) ?? (link365.on && navigator.onLine ? await O.fetchFile(f).catch(() => null) : null); }
+
+// ---------- Aus anderen Apps geteilte Dateien ----------
+async function takeShared() {
+  const c = await caches.open('geteilt'), r = await c.match('./geteilt-datei'); if (!r) return;
+  await c.delete('./geteilt-datei');
+  const file = new File([await r.blob()], decodeURIComponent(r.headers.get('x-name') ?? 'Datei'), { type: r.headers.get('content-type') ?? '' });
+  if (/\.(csv|txt)$/i.test(file.name) || /csv|text\//.test(file.type)) return loadBank(file);
+  txForm(); await addFile(file);
+}
+
+// ---------- Bankimport ----------
+let imp = null;
+// Der offene Import liegt wie alle Daten nur auf diesem Gerät, bis er übernommen oder verworfen ist.
+const KEEP = ['list', 'depots', 'errors', 'edits', 'ticks', 'solo', 'joined', 'joins', 'before', 'fresh', 'ok'];
+function keepImp() { return S.setMeta('import', imp ? { v: 1, ...Object.fromEntries(KEEP.map(k => [k, imp[k]])) } : null).catch(e => console.error(e)); }
+const impButtons = () => imp ? html`<button class="main" data-act="bankmore">Import fortsetzen</button> <button data-act="bankdrop">Verwerfen</button> ` : '';
+async function dropImp() { if (!confirm('Den angefangenen Import verwerfen? Deine Auswahl geht verloren, deine Einträge bleiben unverändert.')) return; imp = null; await keepImp(); render(); }
+const loadBank = file => loadBanks([file]);
+async function loadBanks(files) {
+  const list = [], errors = [], depots = [], own = db.places.filter(p => p.kind === 'depot');
+  for (const f of files) try {
+    const data = await f.arrayBuffer(); B.checkFile(data);
+    const text = B.decode(data), depot = B.readDepot(text);
+    if (depot) {
+      if (!own.length) throw new Error('Leg zuerst unter Einstellungen ein Depot an.');
+      // Ohne Datum in der Datei zählt der Tag, an dem du sie gespeichert hast.
+      const d = new Date(f.lastModified), saved = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10), date = depot.date || saved;
+      depots.push({ name: f.name, ...depot, date: date > today() ? today() : date, place: own.length === 1 ? own[0].id : '' }); continue;
+    }
+    for (const file of B.readBanks(text)) list.push({ name: f.name, file });
+  } catch (e) { if (e?.constructor !== Error) console.warn(e); errors.push({ name: f.name, text: errorText(e) }); }
+  if (!list.length && !depots.length) return errors.length ? problem(errors.length > 1 ? 'Dateien nicht geladen' : 'Datei nicht geladen', errors) : toast('Keine Datei gewählt.');
+  B.guessPlaces(db, list.map(x => x.file)).forEach((g, i) => Object.assign(list[i], g));
+  if (imp && !confirm('Du hast noch einen angefangenen Import. Mit den neu gewählten Dateien weitermachen?\n\nDeine Angaben bleiben bei denselben Buchungen erhalten. Angezeigt werden nur noch die neu gewählten Dateien.')) return bankView();
+  // Die Nummer einer Buchung hängt am Konto und am Inhalt, deshalb passen die Angaben wieder dazu.
+  if (imp) for (const l of list) { const o = imp.list.find(o => o.place && o.file.iban === l.file.iban && (o.file.iban || o.name === l.name)); if (o) Object.assign(l, { place: o.place, sure: o.sure }); }
+  const old = imp ?? {};
+  imp = { list, depots, errors, edits: old.edits ?? new Map(), ticks: old.ticks ?? new Map(), solo: old.solo ?? new Set(), joined: old.joined ?? new Map(), joins: old.joins ?? new Map(), joining: '', before: old.before ?? new Map(), fresh: old.fresh ?? { cat: { exp: [], inc: [] }, project: [], person: [] }, ok: old.ok ?? new Set(), folds: new Set(), secs: new Map() }; bankView();
+}
+// Gleichartige Buchungen stehen zusammen, damit du eine Kategorie nur einmal wählst.
+const hasParts = x => !!imp.edits.get(x.id)?.parts?.length;
+const baseKey = x => [x.r.kind, x.place, x.t.who || x.r.who, x.via && !x.shop ? x.r.note.replace(/\d+/g, '') : '', x.t.kind === 'move' ? x.t.place + x.t.to : x.t.cat, x.check, x.t.proj, x.t.forWho].join('|');
+function bankGroups(rows) {
+  const g = new Map();
+  // Verschieden bearbeitete Buchungen bleiben getrennt, auch wenn die App sie inzwischen gleich einschätzt.
+  for (const x of rows) { const j = imp.joined.get(x.id), k = j ? ['j', j, x.r.kind, x.place].join('|') : baseKey(x) + '|' + JSON.stringify(imp.edits.get(x.id) ?? '') + '|' + (imp.solo.has(x.id) || hasParts(x) ? x.id : ''); if (!g.has(k)) g.set(k, []); g.get(k).push(x); }
+  return [...g.values()].sort((a, b) => b.length - a.length);
+}
+// Eigene Angaben liegen je Buchung in imp.edits, damit sie ein Neuzeichnen überstehen.
+const editOf = g => g.map(x => imp.edits.get(x.id)).find(Boolean) ?? {};
+// Mehrere Karten werden eine. Die Angaben der angeklickten Karte gelten, Lücken füllen die anderen, Bemerkungen bleiben alle erhalten.
+function shareEdits(cards) {
+  const es = cards.map(editOf), xs = cards.map(g => g[0]), e = {};
+  const own = es.find(o => o.bwho?.trim()); if (own) e.bwho = own.bwho;
+  const notes = [...new Set(es.map(o => o.bnote?.trim()).filter(Boolean))]; if (notes.length) e.bnote = notes.join(' · ');
+  for (const k of ['target', 'proj', 'forWho']) {
+    const i = es.findIndex(o => o[k]); if (i >= 0 && (i === 0 || !(k === 'target' && autoTarget(xs[0])))) { for (const n of [k, 'auto' + k, 'new_' + k]) if (es[i][n] !== undefined) e[n] = es[i][n]; continue; }
+    const v = xs.map(x => k === 'target' ? autoTarget(x) : x.t[k]).find(Boolean); if (v) e[k] = v;
+  }
+  for (const x of cards.flat()) imp.edits.set(x.id, { ...e });
+}
+const cardOf = id => imp.groups.find(g => g.some(x => x.id === id));
+const siblings = g => g.length === 1 && imp.solo.has(g[0].id) && !imp.joined.has(g[0].id) && !hasParts(g[0]) ? imp.groups.filter(o => o !== g && !imp.joined.has(o[0].id) && !hasParts(o[0]) && baseKey(o[0]) === baseKey(g[0])) : [];
+const joinable = g => hasParts(g[0]) ? [] : imp.groups.filter(o => o !== g && !hasParts(o[0]) && o[0].r.kind === g[0].r.kind && o[0].place === g[0].place);
+// Nach dem Umsortieren steht die Karte oft woanders, deshalb dorthin blättern.
+function bankShow(id) {
+  bankView(); const g = cardOf(id), el = g && dlg.querySelector(`[data-row="${g[0].id}"]`); if (!el) return;
+  for (let d = el.parentElement.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  fold(el, true); el.scrollIntoView({ block: 'nearest' });
+}
+// Eine Karte klappt immer als Ganzes auf und zu: oben die Zahlungsdetails, unten die Angaben.
+function fold(el, open) {
+  for (const d of el.querySelectorAll(':scope > details')) d.open = open;
+  imp.folds[open ? 'add' : 'delete'](el.dataset.row); if (!open) el.querySelector('[data-info]').textContent = infoText(bankCard(el).e);
+}
+const infoText = e => { const t = [e.bwho?.trim(), e.bnote?.trim(), e.proj !== 'new' && e.proj, e.forWho && e.forWho !== 'new' && `für ${e.forWho}`, e.parts?.some(p => p.amount.trim()) && `in ${e.parts.filter(p => p.amount.trim()).length + 1} Teile aufgeteilt`].filter(Boolean).join(' · '); return t ? `Angaben: ${t}` : 'Angaben ergänzen'; };
+// Geprüft ist eine Karte, sobald du die Kategorie wählst oder sie bestätigst.
+const isOk = g => g.every(x => imp.ok.has(x.id));
+function setOk(el, on) {
+  const { g } = bankCard(el); for (const x of g) imp.ok[on ? 'add' : 'delete'](x.id);
+  el.classList.toggle('ok', isOk(g)); const b = el.querySelector('[data-act=bankok]'); if (b) b.hidden = isOk(g) || !el.querySelector('[name=target]').value; leftText();
+}
+const leftCount = () => new Set([...imp.groups.flat().filter(x => imp.groups.some(g => g.includes(x) && g.some(y => y.check)) && !imp.ok.has(x.id)), ...imp.maybe]).size;
+function leftText() { const n = leftCount(); for (const s of dlg.querySelectorAll('[data-left]')) s.textContent = s.dataset.left === 'head' ? (n ? `Noch zu prüfen (${n})` : 'Alles geprüft') : n ? `Noch ${n} zu prüfen, das geht auch nach dem Übernehmen.` : ''; }
+function bankRejoin(id) { const g = cardOf(id), all = [g, ...siblings(g)]; for (const x of all.flat()) imp.before.set(x.id, imp.edits.get(x.id)); shareEdits(all); for (const x of all.flat()) imp.solo.delete(x.id); bankShow(id); }
+function bankJoin(id) {
+  const g = cardOf(id), on = new Set([...dlg.querySelectorAll('[name=join]:checked')].map(i => i.value)), more = joinable(g).filter(o => on.has(o[0].id));
+  if (!more.length) return toast('Hak zuerst an, was dazugehört.');
+  const all = [g, ...more], j = uid();
+  // Vorherigen Zustand merken, damit "Zusammenfassung aufheben" genau dorthin zurückführt.
+  imp.joins.set(j, all.flat().map(x => [x.id, imp.edits.get(x.id), imp.joined.get(x.id)]));
+  shareEdits(all); for (const x of all.flat()) imp.joined.set(x.id, j);
+  imp.joining = ''; dropJoinTicks(); bankShow(id);
+}
+function bankUnjoin(id) {
+  const j = imp.joined.get(id);
+  for (const [x, e, old] of imp.joins.get(j)) { if (e) imp.edits.set(x, e); else imp.edits.delete(x); if (old) imp.joined.set(x, old); else imp.joined.delete(x); }
+  imp.joins.delete(j); bankShow(id);
+}
+const dropJoinTicks = () => { for (const k of [...imp.ticks.keys()]) if (k.startsWith('join|')) imp.ticks.delete(k); };
+// ---------- Aufteilen: gemeinsame Bausteine für Import und vorhandene Einträge ----------
+let splitting = null;
+const newPart = () => ({ amount: '', target: '', note: '', proj: '', forWho: '', who: '', fresh: '' });
+// Wo steht dieses Feld: auf einer Importkarte oder im Fenster "Eintrag aufteilen"?
+function partCtx(el) {
+  if (splitting && el.closest('[data-form=split]')) return { total: splitting.t.cents, parts: splitting.parts, set: p => { splitting.parts = p; }, draw: splitView };
+  const { g, e } = bankCard(el.closest('[data-row]')), x = g[0];
+  return { total: x.r.cents, parts: e.parts ?? [], set: parts => { const n = { ...editOf(g), parts }; if (!parts.length) delete n.parts; imp.edits.set(x.id, n); keepImp(); }, draw: () => bankShow(x.id), id: x.id };
+}
+const partRest = (parts, total) => { const { rest, error } = B.readParts(parts, total), some = parts.some(p => p.amount.trim()); return html`<span class="${some && error && rest <= 0 ? 'neg' : ''}">${rest > 0 ? html`Für den ersten Teil bleiben <strong class="num">${euro(rest)}</strong> von ${euro(total)}.` : `Die Teile sind zu groß, insgesamt gibt es nur ${euro(total)}.`}</span>`; };
+function partsBox(parts, { total, dir, place: at, cats, projects, persons, askWho }) {
+  return html`<div class="parts" data-parts>${parts.map((p, i) => html`<div class="part" data-part="${i}"><div class="r"><strong>Teil ${i + 2}</strong><button type="button" class="ghost" data-act="partdel">Entfernen</button></div>
+    <div class="duo"><label>Betrag<input name="p_amount" inputmode="decimal" value="${p.amount}" placeholder="0,00" autocomplete="off"></label><div><label>Kategorie oder Ziel<select name="p_target">${options(cats.map(c => ['c:' + c, c]), p.target, 'Sonstiges, später prüfen')}<option value="new" ${p.target === 'new' ? new Raw('selected') : ''}>Neue Kategorie …</option>${at ? html`<optgroup label="${dir === 'exp' ? 'Umlegen nach' : 'Umlegen von'}">${options(db.places.filter(x => x.id !== at).map(x => ['m:' + x.id, x.name]), p.target)}</optgroup>` : ''}</select></label><input name="p_fresh" value="${p.fresh}" placeholder="Name der neuen Kategorie" aria-label="Name der neuen Kategorie" autocomplete="off" style="margin-top:8px" ${p.target === 'new' ? '' : new Raw('hidden')}></div></div>
+    <div class="duo">${askWho ? html`<label>${dir === 'exp' ? 'Firma oder Person' : 'Von wem'}<input name="p_who" value="${p.who}" autocomplete="off"></label>` : ''}<label>Bemerkung<input name="p_note" value="${p.note}" placeholder="Wofür war das?" autocomplete="off"></label><label>Projekt<select name="p_proj">${options(projects, p.proj, 'keins')}</select></label>${dir === 'exp' ? html`<label>Ausgelegt für<select name="p_forWho">${options(persons, p.forWho, 'niemanden')}</select></label>` : ''}</div></div>`)}
+    ${parts.length ? html`<p class="s" data-rest>${partRest(parts, total)}</p>` : ''}<div class="seg tools"><button type="button" data-act="partadd">${parts.length ? 'Weiterer Teil' : 'Betrag aufteilen'}</button></div></div>`;
+}
+function partInput(t) {
+  const c = partCtx(t), i = +t.closest('[data-part]').dataset.part, k = t.name.slice(2), parts = c.parts.map((p, j) => j === i ? { ...p, [k]: t.value } : p);
+  c.set(parts); t.closest('[data-parts]').querySelector('[data-rest]').innerHTML = partRest(parts, c.total);
+  if (k === 'target') { const n = t.closest('[data-part]').querySelector('[name=p_fresh]'); n.hidden = t.value !== 'new'; if (!n.hidden) n.focus(); }
+}
+function partAdd(b) { const c = partCtx(b); c.set([...c.parts, newPart()]); c.draw(); const box = c.id ? dlg.querySelector(`[data-row="${cardOf(c.id)[0].id}"]`) : dlg; [...box.querySelectorAll('[name=p_amount]')].at(-1)?.focus(); }
+function partDel(b) { const c = partCtx(b), i = +b.closest('[data-part]').dataset.part; c.set(c.parts.filter((p, j) => j !== i)); c.draw(); }
+// Neue Kategorie auf eine vorhandene gleichen Namens abbilden, sonst anlegen lassen.
+const freshCat = (p, have, add) => { if (p.target !== 'new') return p; const name = p.fresh.trim().replace(/\s+/g, ' '), hit = have().find(h => h.toLowerCase() === name.toLowerCase()); if (!hit) add(name); return { ...p, target: 'c:' + (hit ?? name) }; };
+const orOther = t => t.kind !== 'move' && !t.cat ? { ...t, cat: 'Sonstiges', flag: 'Kategorie prüfen' } : t;
+
+const canSplit = t => t.cents > 1 && !t.splits && !t.plan && !!B.anchorOf(t) && !db.links.some(l => l.exp === t.id || l.inc === t.id);
+function splitForm(id) { const t = db.map.get(id); if (!t || !canSplit(t)) return; splitting = { t, parts: [newPart()] }; splitView(); dlg.querySelector('[name=p_amount]').focus(); }
+function splitView() {
+  const { t, parts } = splitting, a = B.anchorOf(t), what = t.kind === 'move' ? `${place(t.place)} → ${place(t.to)}` : [t.who || 'Ohne Namen', t.cat].filter(Boolean).join(' · ');
+  show(html`<form data-form="split">${head('Eintrag aufteilen')}<div class="card"><div class="r"><span><strong>Teil 1</strong><br><span class="s">${what}</span></span><span class="num">${euro(t.cents)}</span></div><p class="s">Behält alle Angaben und bekommt, was übrig bleibt.</p></div>
+  ${partsBox(parts, { total: t.cents, dir: a.dir, place: a.place, cats: db.cats.filter(c => c.kind === a.dir).map(c => c.name), projects: db.projects.map(p => p.name), persons: db.persons.map(p => p.name), askWho: true })}
+  <div class="err" id="err" role="alert"></div><button class="main" style="width:100%;margin-top:12px">Aufteilen</button></form>`);
+}
+async function submitSplit() {
+  const { t, parts } = splitting, a = B.anchorOf(t), now = db.map.get(t.id), { list, error } = B.readParts(parts, t.cents);
+  if (!list.length) return fail('Bitte gib mindestens einen Teil ein.'); if (error) return fail(error);
+  if (!now || now.updatedAt !== t.updatedAt) return fail('Der Eintrag wurde inzwischen geändert. Bitte öffne ihn noch einmal.');
+  const made = [], ready = list.map(p => freshCat(p, () => [...db.cats.filter(c => c.kind === a.dir).map(c => c.name), ...made], n => made.push(n)));
+  const [first, ...more] = B.splitTx(t, a, ready, list.map(uid));
+  await save(...made.map(name => ({ id: uid(), type: 'cat', kind: a.dir, name })), first, ...more.map(orOther));
+  splitting = null; dlg.close(); render(); toast(`In ${more.length + 1} Teile aufgeteilt`);
+}
+async function unsplit(id) {
+  const parts = B.partsOf(db, db.map.get(id));
+  if (!confirm(`${parts.length} Teile wieder zu einem Eintrag über ${euro(parts.reduce((s, p) => s + p.cents, 0))} zusammenführen?\n\nEs gelten Kategorie und Angaben von „${parts[0].kind === 'move' ? 'Umgelegt' : parts[0].cat} ${euro(parts[0].cents)}“.`)) return;
+  await save(...B.joinSplit(parts)); dlg.close(); render(); toast('Wieder zusammengeführt');
+}
+const canJoin = t => { const p = B.partsOf(db, t), a = p.map(B.anchorOf); return p.length > 1 && a.every(Boolean) && !p.some(x => db.links.some(l => l.exp === x.id || l.inc === x.id)); };
+
+const catNames = kind => [...db.cats.filter(c => c.kind === kind).map(c => c.name), ...imp.fresh.cat[kind]];
+const listOf = type => [...db[type + 's'].map(p => p.name), ...imp.fresh[type]];
+const moveOf = x => 'm:' + (x.r.kind === 'exp' ? x.t.to : x.t.place);
+const autoTarget = x => x.t.kind === 'move' ? moveOf(x) : x.t.cat ? 'c:' + x.t.cat : '';
+const NEW = { target: 'cat', proj: 'project', forWho: 'person' };
+function bankCard(el) { const g = imp.groups.find(g => g[0].id === el.dataset.row), f = n => el.querySelector(`[name="${n}"]`); return { g, f, e: editOf(g), put: e => { for (const x of g) imp.edits.set(x.id, e); } }; }
+function bankInput(t, done) {
+  if (t.type === 'checkbox') return imp.ticks.set(t.name + '|' + t.value, t.checked);
+  if (t.closest('[data-part]')) return partInput(t);
+  const el = t.closest('[data-row]'); if (!el) return;
+  const { g, f, e: old, put } = bankCard(el), x = g[0], e = { ...old }, n = t.name;
+  if (n === 'bwho' || n === 'bnote') { e[n] = t.value; put(e); if (done) bankSuggest(el); return; }
+  if (NEW[n]) { e[n] = t.value; e['auto' + n] = false; put(e); const i = f('new_' + n); i.hidden = t.value !== 'new'; if (!i.hidden) i.focus(); if (n === 'target') { bankHint(el); setOk(el, t.value !== '' && t.value !== 'new'); } return; }
+  if (n?.startsWith('new_')) {
+    const k = n.slice(4), type = NEW[k], name = t.value.trim().replace(/\s+/g, ' '); e[n] = t.value; put(e); if (!done || !name) return;
+    const have = type === 'cat' ? catNames(x.r.kind) : listOf(type), hit = have.find(h => h.toLowerCase() === name.toLowerCase()) ?? name, v = type === 'cat' ? 'c:' + hit : hit;
+    if (!have.includes(hit)) {
+      (type === 'cat' ? imp.fresh.cat[x.r.kind] : imp.fresh[type]).push(hit);
+      for (const s of dlg.querySelectorAll(`select[name=${k}]`)) if (type !== 'cat' || bankCard(s.closest('[data-row]')).g[0].r.kind === x.r.kind) s.querySelector('option[value=new]').before(new Option(hit, v));
+    }
+    f(k).value = v; t.value = ''; t.hidden = true; delete e[n]; e[k] = v; put(e); if (k === 'target') { bankHint(el); setOk(el, true); }
+  }
+}
+// Firma und Bemerkung ergeben einen Vorschlag. Was du selbst gewählt hast, bleibt.
+function bankSuggest(el) {
+  const { g, f, e: old, put } = bankCard(el), x = g[0], e = { ...old }, who = (e.bwho ?? '').trim(), note = (e.bnote ?? '').trim(), kind = x.r.kind;
+  const own = M.suggest(db, { kind, note }), all = who || note ? M.suggest(db, { kind, who: who || (x.via && !x.shop ? '' : x.t.who), note: `${note} ${B.fullNote(x.r)}` }) : {};
+  const known = who ? M.suggest(db, { kind, who, note }) : {}, cat = own.cat ?? known.cat ?? all.cat, was = f('target').value;
+  if (e.target === undefined || e.autotarget) {
+    const v = cat && (who || note) && !was.startsWith('m:') ? 'c:' + cat : autoTarget(x);
+    if (v !== was) { f('target').value = v; } if (v !== autoTarget(x)) { e.target = v; e.autotarget = true; } else { delete e.target; delete e.autotarget; }
+  }
+  for (const [k, v] of [['proj', own.proj ?? all.proj ?? x.t.proj], ['forWho', kind === 'exp' ? own.forWho ?? x.t.forWho : '']]) if (f(k) && (e[k] === undefined || e['auto' + k])) { f(k).value = v ?? ''; e[k] = v ?? ''; e['auto' + k] = true; }
+  put(e); bankHint(el);
+}
+// Sagt dir, woher der Vorschlag kommt, oder dass der Text der Bank für etwas anderes spricht.
+const hintText = (g, e, v) => [catHint(g, e, v), ...(v.startsWith('m:') ? [] : [e.proj === undefined && g[0].t.proj && `Projekt „${g[0].t.proj}“ erkannt.`, e.forWho === undefined && g[0].t.forWho && `Ausgelegt für ${g[0].t.forWho} erkannt.`])].filter(Boolean).join(' ');
+const catHint = (g, e, v) => {
+  if (e.autotarget && v.startsWith('c:')) return `Kategorie „${v.slice(2)}“ aus deinen Angaben erkannt.`;
+  if (e.target !== undefined || v !== autoTarget(g[0]) || !v.startsWith('c:')) return '';
+  if (g.some(x => x.why === 'like')) return `„${v.slice(2)}“ passt zu ähnlichen Einträgen. Bitte kurz prüfen.`;
+  if (g.some(x => x.why)) return `Kategorie „${v.slice(2)}“ aus dem Text der Buchung erkannt.`;
+  const alt = g.find(x => x.alt)?.alt; return alt ? `Der Text${g.length > 1 ? ' einer Buchung' : ''} klingt nach „${alt}“. Bitte kurz prüfen.` : '';
+};
+function bankHint(el) {
+  const { g, f, e } = bankCard(el), v = f('target').value; f('proj').closest('.ctx').hidden = v.startsWith('m:');
+  el.querySelector('[data-hint]').textContent = hintText(g, e, v); const b = el.querySelector('[data-act=bankok]'); if (b) b.hidden = isOk(g) || !v;
+}
+function bankView() {
+  for (const l of [...imp.list, ...imp.depots]) if (l.place && !db.places.some(p => p.id === l.place)) l.place = '';
+  const top = dlg.open ? dlg.scrollTop : 0, tick = (n, v, d) => (imp.ticks.get(n + '|' + v) ?? d) ? new Raw('checked') : '';
+  const own = db.places.filter(p => ['giro', 'savings'].includes(p.kind)), ready = [...imp.list, ...imp.depots].every(l => l.place);
+  imp.rows = ready ? B.planAll(db, recs, imp.list) : [];
+  const open = imp.rows.filter(x => !x.known), pairs = open.filter(x => x.pair && (x.r.kind === 'exp' || x.pair.old)), maybe = open.filter(x => x.maybe && x.r.kind === 'exp');
+  const found = open.filter(x => x.match), sure = found.filter(x => x.sure), unsure = found.filter(x => !x.sure);
+  imp.groups = bankGroups(open.filter(x => !x.pair && !x.match)); const known = imp.rows.length - open.length;
+  const fresh = imp.groups.flat().length, todo = imp.groups.filter(g => g.some(x => x.check)), done = imp.groups.filter(g => !g.some(x => x.check)), checks = new Set(todo.flat()); imp.maybe = maybe.filter(x => !checks.has(x.maybe));
+  const sec = (k, std) => new Raw(`data-sec="${k}" ${imp.secs.get(k) ?? std ? 'open' : ''}`);
+  // Bei PayPal und Co. steht der Laden vorn. Ist er unbekannt, hilft der Verwendungszweck.
+  const named = x => x.named ? x.named + (x.via ? ` (über ${x.via})` : '') : x.shop ? `${x.shop} (über ${x.via})` : x.via ? `${x.via}: ${x.r.note.slice(0, 60)}` : x.t?.who || x.r.who || x.r.note.slice(0, 40);
+  const amount = r => html`<span class="num">${signed(r.kind === 'inc' ? r.cents : -r.cents)}</span>`;
+  const target = (x, v) => html`${options(catNames(x.r.kind).map(c => ['c:' + c, c]), v, x.t.kind === 'move' || x.t.cat ? undefined : 'Sonstiges, später prüfen')}<option value="new" ${v === 'new' ? new Raw('selected') : ''}>Neue Kategorie …</option><optgroup label="${x.r.kind === 'exp' ? 'Umlegen nach' : 'Umlegen von'}">${options(db.places.filter(p => p.id !== x.place).map(p => ['m:' + p.id, p.name]), v)}</optgroup>`;
+  const fresh2 = (e, k, label) => html`<input name="new_${k}" value="${e['new_' + k] ?? ''}" placeholder="${label}" aria-label="${label}" autocomplete="off" style="margin-top:8px" ${e[k] === 'new' ? '' : new Raw('hidden')}>`;
+  const pick = (e, k, list, v, empty) => html`<select name="${k}">${options(list, v, empty)}<option value="new" ${v === 'new' ? new Raw('selected') : ''}>Neu anlegen …</option></select>`;
+  const extra = (g, e, v) => { const x = g[0]; return html`<details class="extra" ${imp.folds.has(x.id) ? new Raw('open') : ''}><summary data-info>${infoText(e)}</summary>${g.length > 1 ? html`<div class="r s"><span>Gilt für alle ${g.length} Buchungen auf dieser Karte.</span>${imp.joined.has(x.id) ? '' : html`<button type="button" data-act="banksolo" data-id="${x.id}">Einzeln zuordnen</button>`}</div>` : ''}
+    <div class="duo"><label>${x.r.kind === 'exp' ? 'Firma oder Person' : 'Von wem'}<input name="bwho" list="bnames" value="${e.bwho ?? (new Set(g.map(y => y.t.who)).size === 1 ? x.t.who : '')}" placeholder="${x.t.who || x.r.who}" autocomplete="off"></label><label>Bemerkung<input name="bnote" value="${e.bnote ?? (g.length === 1 ? B.gist(x.r, x.t.who) : '')}" placeholder="Wofür war das?" autocomplete="off"></label></div>
+    <div class="duo ctx" ${v.startsWith('m:') ? new Raw('hidden') : ''}><div><label>Projekt${pick(e, 'proj', listOf('project'), e.proj ?? x.t.proj, 'keins')}</label>${fresh2(e, 'proj', 'Name des neuen Projekts')}</div>${x.r.kind === 'exp' ? html`<div><label>Ausgelegt für${pick(e, 'forWho', listOf('person'), e.forWho ?? x.t.forWho, 'niemanden')}</label>${fresh2(e, 'forWho', 'Name der neuen Person')}</div>` : ''}</div>${g.length === 1 && x.r.cents > 1 ? partsBox(e.parts ?? [], { total: x.r.cents, dir: x.r.kind, place: x.place, cats: catNames(x.r.kind), projects: listOf('project'), persons: listOf('person') }) : ''}${tools(g)}<button type="button" class="done" data-act="bankdone">Fertig</button></details>`; };
+  const total = g => signed(g.reduce((s, y) => s + (y.r.kind === 'inc' ? y.r.cents : -y.r.cents), 0)), title = g => { const n = [...new Set(g.map(named))].filter(Boolean); return n.slice(0, 3).join(' + ') + (n.length > 3 ? ` + ${n.length - 3} weitere` : '') || 'Ohne Namen'; };
+  const line = g => html`<span>${title(g)}<br><span class="s">${g.length > 1 ? `${g.length} Buchungen` : M.dateDe(g[0].r.date)}${g[0].r.note ? ' · ' + g[0].r.note.slice(0, 80) : ''}</span></span><span class="num">${total(g)}</span>`;
+  const near = g => { const w = title(g).toLowerCase(), far = o => (title(o).toLowerCase() === w ? 0 : 1e6) + Math.abs(M.days(o[0].r.date, g[0].r.date)); return joinable(g).sort((a, b) => far(a) - far(b)); };
+  const tools = g => { const id = g[0].id, others = joinable(g); return html`<div class="seg tools">${imp.joined.has(id) ? html`<button type="button" data-act="bankunjoin" data-id="${id}">Zusammenfassung aufheben</button>` : ''}${siblings(g).length ? html`<button type="button" data-act="bankrejoin" data-id="${id}">Wieder zusammenfassen</button>` : ''}${others.length ? html`<button type="button" data-act="bankpick" data-id="${id}" aria-expanded="${imp.joining === id}">${imp.joining === id ? 'Abbrechen' : 'Mit anderen zusammenfassen'}</button>` : ''}</div>
+    ${imp.joining === id && others.length ? html`<div class="joinbox"><p class="s">Hak an, was dazugehört. Kategorie und Angaben gelten dann für alle, die Buchungen selbst bleiben einzeln erhalten.</p><div class="joinlist">${near(g).map(o => html`<label class="r"><span><input type="checkbox" name="join" value="${o[0].id}" ${tick('join', o[0].id, false)}></span>${line(o)}</label>`)}</div><button type="button" class="main" data-act="bankjoin" data-id="${id}">Zusammenfassen</button></div>` : ''}`; };
+  const group = g => { const x = g[0], e = editOf(g), v = e.target ?? autoTarget(x), sum = g.reduce((s, y) => s + y.r.cents, 0); return html`<div class="card ${isOk(g) ? 'ok' : ''}" data-row="${x.id}"><details ${imp.folds.has(x.id) ? new Raw('open') : ''}><summary>${title(g)}<span class="s"> · ${g.length > 1 ? `${g.length} Buchungen` : M.dateDe(x.r.date)} · ${place(x.place)} · ${signed(x.r.kind === 'inc' ? sum : -sum)}</span></summary>${g.map(y => html`<label class="r s" style="margin:6px 0"><span><input type="checkbox" name="on" value="${y.id}" ${tick('on', y.id, !y.skip)} style="vertical-align:middle"> ${M.dateDe(y.r.date)}${y.r.date !== y.r.booked ? ` (gebucht ${M.dateDe(y.r.booked)})` : ''}${B.fullNote(y.r) ? ' · ' + B.fullNote(y.r) : ''}</span>${amount(y.r)}</label>`)}</details><div><select name="target" aria-label="Kategorie oder Ziel" style="margin-top:8px">${target(x, v)}</select>${fresh2(e, 'target', 'Name der neuen Kategorie')}<p class="s" data-hint style="margin:0">${hintText(g, e, v)}</p>${g.some(y => y.check) ? html`<button type="button" class="okb" data-act="bankok" ${isOk(g) || !v ? new Raw('hidden') : ''}>Passt so</button>` : ''}</div>${extra(g, e, v)}${g.some(y => y.own) ? html`<p class="s">Vermutlich eine Umbuchung zwischen deinen Konten. Stimmt das andere Konto?</p>` : ''}</div>`; };
+  const same = x => html`<label class="r" style="margin:0;padding:8px 0;color:inherit"><span><input type="checkbox" name="same" value="${x.id}" ${tick('same', x.id, true)} style="vertical-align:middle"> ${named(x)}<br><span class="s">${M.dateDe(x.r.date)} · passt zu ${x.match.who || x.match.note || 'Umlegung'} vom ${M.dateDe(x.match.date)}${x.match.note && x.match.who ? ` (${x.match.note.slice(0, 60)})` : ''}${B.fullNote(x.r) ? html`<br>Verwendungszweck: ${B.fullNote(x.r)}` : ''}</span></span>${amount(x.r)}</label>`;
+  const pair = (x, on) => { const o = x.pair ?? x.maybe, [a, b] = x.r.kind === 'exp' ? [x, o] : [o, x]; return html`<label class="r" style="margin:0;padding:8px 0;color:inherit"><span><input type="checkbox" name="pair" value="${x.id}" ${tick('pair', x.id, on)} style="vertical-align:middle"> ${place(a.place)} → ${place(b.place)}<br><span class="s">${M.dateDe(a.r.booked)}${on ? '' : ` · ${named(a)} / ${named(b)}`}</span></span><span class="num">${euro(x.r.cents)}</span></label>`; };
+  // Je Konto zählt der neueste Stand aus den Dateien.
+  const ends = {}; for (const l of imp.list) if (l.place && l.file.end && !(ends[l.place]?.date >= l.file.end.date)) ends[l.place] = l.file.end;
+  for (const l of imp.depots) if (l.place && !(ends[l.place]?.date > l.date)) ends[l.place] = { cents: l.cents, date: l.date, depot: true };
+  imp.ends = ends;
+  const last = id => db.counts.filter(c => c.place === id).map(c => c.date).sort().at(-1) ?? '', bad = imp.list.flatMap(l => l.file.bad);
+  const names = [...new Set([...db.persons.map(p => p.name), ...db.tx.map(t => t.who)])].filter(Boolean);
+  show(html`<form data-form="bank">${head('Bankumsätze übernehmen', true)}<datalist id="bnames">${names.map(n => html`<option value="${n}">`)}</datalist>
+  <details class="card" ${sec('konten', !ready || imp.list.some(l => !l.sure))}><summary>Konten (${new Set([...imp.list, ...imp.depots].map(l => l.place || l.name)).size})</summary>${imp.list.map((l, i) => html`<label>${l.name} · ${l.file.rows.length} Umsätze<select data-bplace="${i}">${options(own.map(p => [p.id, p.name]), l.place, 'Bitte wählen')}</select></label>${l.place && !l.sure ? html`<p class="s">Dieses Konto habe ich nur vermutet. Bitte kurz prüfen.${helpLink('Dieses Konto habe ich nur vermutet')}</p>` : ''}`)}${imp.depots.map((l, i) => html`<label>${l.name} · Depotübersicht mit ${l.count} ${l.count === 1 ? 'Wertpapier' : 'Wertpapieren'}<select data-dplace="${i}">${options(db.places.filter(p => p.kind === 'depot').map(p => [p.id, p.name]), l.place, 'Bitte wählen')}</select></label>`)}</details>
+  ${imp.errors.length ? html`<div class="card"><h2>Nicht geladen (${imp.errors.length})</h2>${imp.errors.map(e => html`<p><strong>${e.name}</strong><br>${e.text}${helpLink(e.text)}</p>`)}</div>` : ''}${bad.length ? html`<p class="err">${bad.length} Zeilen konnte ich nicht lesen: ${bad.slice(0, 3).join(' | ')}${helpLink('Zeilen konnte ich nicht lesen')}</p>` : ''}
+  ${!ready ? html`<p>Wähle bei jeder Datei das Konto aus, dann ordne ich alles zu.</p>` : html`${imp.list.length ? html`<p><strong>${fresh} neu</strong>, ${found.length} schon eingetragen, ${pairs.length} Umbuchungen erkannt${known ? `, ${known} bereits importiert` : ''}</p>` : ''}
+  ${unsure.length ? html`<details class="card same" ${sec('gleich')}><summary>Gleicher Betrag, anderer Name (${unsure.length})<br><span class="s" style="font-weight:400">Wird mit deinen vorhandenen Einträgen verbunden. Aufklappen, um es zu prüfen.</span></summary><p class="s">Vermutlich hast du diese Buchungen schon eingetragen. Haken weg, wenn es zwei verschiedene sind.</p>${unsure.map(same)}</details>` : ''}
+  ${todo.length || maybe.length ? html`<details class="todo" ${sec('pruefen', true)}><summary data-left="head"></summary><p class="s">Hier fehlt eine Kategorie, der Vorschlag ist unsicher, oder es könnte eine Umbuchung sein. Wähl die Kategorie oder klick auf „Passt so“, dann gilt die Karte als geprüft.</p>
+  ${maybe.length ? html`<details class="card" ${sec('vielleicht', true)}><summary>Vielleicht eine Umbuchung (${maybe.length})</summary><p class="s">Setz den Haken, wenn du das Geld selbst verschoben hast.</p>${maybe.map(x => pair(x, false))}</details>` : ''}
+  ${todo.map(group)}</details>` : ''}
+  ${pairs.length ? html`<details class="card" ${sec('umbuchungen')}><summary>Umbuchungen zwischen deinen Konten (${pairs.length})</summary>${pairs.map(x => pair(x, true))}</details>` : ''}
+  ${sure.length ? html`<details class="card" ${sec('schon')}><summary>Schon eingetragen (${sure.length})</summary>${sure.map(same)}</details>` : ''}
+  ${done.length ? html`<details class="card" ${sec('auto')}><summary>Automatisch zugeordnet (${done.flat().length})</summary>${done.map(group)}</details>` : ''}
+  ${Object.entries(ends).map(([id, e]) => html`<label class="r"><span>${place(id)}: Stand ${bal(e.cents)} vom ${M.dateDe(e.date)} übernehmen</span><input type="checkbox" name="saldo" value="${id}" ${tick('saldo', id, e.date >= last(id))}></label>`)}`}
+  <div class="foot"><div class="err" id="err" role="alert"></div><p class="s" data-left="foot"></p><button class="main" style="width:100%">Übernehmen</button></div></form>`, true); if (ready) leftText();
+  dlg.scrollTop = top; sessionStorage.importOpen = '1'; keepImp();
+}
+async function submitBank() {
+  if (![...imp.list, ...imp.depots].every(l => l.place)) return fail('Bitte bei jeder Datei das Konto wählen.');
+  const on = n => new Set([...dlg.querySelectorAll(`[name=${n}]:checked`)].map(e => e.value)), same = on('same'), pairOn = on('pair'), ticked = on('on'), saldo = on('saldo');
+  // Eine angefangene Neuanlage ohne Namen oder ein Name ohne Bestätigung darf nicht still verschwinden.
+  for (const i of dlg.querySelectorAll('[name^=new_]')) if (!i.hidden) { if (i.value.trim()) bankInput(i, true); else { for (let d = i.closest('details'); d; d = d.parentElement.closest('details')) d.open = true; i.focus(); return fail('Bitte gib den Namen ein oder wähle etwas anderes aus.'); } }
+  const split = new Map();
+  for (const x of imp.groups.flat()) if (hasParts(x) && ticked.has(x.id)) {
+    const p = B.readParts(imp.edits.get(x.id).parts, x.r.cents);
+    if (p.error) { bankShow(x.id); return fail(p.error); }
+    split.set(x.id, p.list.map(q => freshCat(q, () => catNames(x.r.kind), name => imp.fresh.cat[x.r.kind].push(name))));
+  }
+  const out = new Map(), put = r => out.set(r.id, r), byId = new Map(imp.rows.map(x => [x.id, x])), done = new Set(); let n = 0, m = 0, u = 0;
+  const loose = t => put(t.kind !== 'move' && !t.cat ? { ...t, cat: 'Sonstiges', flag: 'Kategorie nach Bankimport prüfen' } : t);
+  const remark = (note, ...xs) => [...new Set(xs.map(x => imp.edits.get(x?.id)?.bnote?.trim()).filter(Boolean)), note].filter(Boolean).join(' · ');
+  for (const id of pairOn) { const x = byId.get(id), o = x.pair ?? x.maybe, b = B.transfer(x); put({ ...b, note: remark(b.note, x, o) }); done.add(x.id); if (o.id) done.add(o.id); u++; }
+  const target = new Map(); for (const g of imp.groups) { const v = dlg.querySelector(`[data-row="${g[0].id}"] [name=target]`).value; for (const x of g) target.set(x.id, v); }
+  for (const x of imp.rows) {
+    if (x.known || done.has(x.id)) continue;
+    if (x.match && same.has(x.id)) { for (const t of x.match.parts ?? [x.match]) put(B.enrich(out.get(t.id) ?? t, x, x.place)); m++; continue; }
+    if (!target.has(x.id)) { loose(x.t); n++; continue; }
+    if (!ticked.has(x.id)) { if (!x.skip) put({ id: 'skip:' + x.id, type: 'skip' }); continue; }
+    if (x.skip) put({ id: 'skip:' + x.id, type: 'skip', deleted: true });
+    const v = target.get(x.id), id = v.slice(2), e = imp.edits.get(x.id) ?? {}, who = (e.bwho ?? '').trim(); let t = x.t;
+    if (v[0] === 'm') { const other = x.r.kind === 'exp' ? t.to : t.place; if (t.kind !== 'move' || other !== id) { const { plan, ...o } = t; t = { ...o, month: t.date.slice(0, 7), kind: 'move', who: '', cat: '', proj: '', forWho: '', place: x.r.kind === 'exp' ? x.place : id, to: x.r.kind === 'exp' ? id : x.place }; } }
+    else if (v && t.kind === 'move') { const { to, plan, ...o } = t; t = { ...o, kind: x.r.kind, who: x.shop || x.via || x.r.who, cat: id, place: x.place }; }
+    else if (v && t.cat !== id) t = { ...t, cat: id, month: id === 'Lohn' ? M.monthOfWage(t.date, x.r.note) : t.date.slice(0, 7) };
+    t = { ...t, note: remark(t.note, x) };
+    if (t.kind !== 'move') {
+      if (e.proj !== undefined) t.proj = e.proj; if (e.forWho !== undefined && t.kind === 'exp') t.forWho = e.forWho;
+      const raw = B.rawKey(x), renamed = who && who !== x.t.who; if (who) t.who = who;
+      if (raw && (renamed || x.named)) t.bank = { [x.place]: { ...t.bank[x.place], raw } };
+    }
+    const parts = split.get(x.id) ?? [], [first, ...more] = B.splitTx(t, { place: x.place, dir: x.r.kind }, parts.map(p => ({ ...p, who: p.who || t.who || x.shop || x.via || x.r.who, note: [p.note.trim(), x.t.note].filter(Boolean).join(' · ') })), parts.map((p, i) => `${x.id}:${i + 2}`));
+    loose(first); more.forEach(loose); n++;
+  }
+  // Neu angelegte Namen bleiben auch nach "Import rückgängig" bestehen, denn andere Einträge können sie schon nutzen.
+  const used = [...out.values()].filter(t => t.type === 'tx'), make = [];
+  for (const kind of ['exp', 'inc']) for (const name of imp.fresh.cat[kind]) if (used.some(t => t.kind === kind && t.cat === name)) make.push({ id: uid(), type: 'cat', kind, name });
+  for (const [type, k] of [['project', 'proj'], ['person', 'forWho']]) for (const name of imp.fresh[type]) if (used.some(t => t[k] === name)) make.push({ id: uid(), type, name });
+  if (make.length) await save(...make);
+  for (const id of saldo) { const e = imp.ends[id]; put({ id: `count:${id}:${e.date}`, type: 'count', place: id, cents: e.cents, date: e.date, created: Date.now(), ...(e.depot ? {} : { bank: true }) }); }
+  // IBAN merken, damit die nächste Datei sofort zum richtigen Konto findet.
+  for (const l of imp.list) { const p = db.places.find(p => p.id === l.place); if (l.file.iban && p.iban !== l.file.iban) put({ ...p, iban: l.file.iban }); }
+  const fresh = new Set([...out.values()].filter(t => t.type === 'tx' && t.kind === 'inc' && t.source === 'bank').map(t => t.id));
+  let l = 0; track = {};
+  try {
+    if (out.size) await save(...out.values());
+    for (const id of fresh) { const x = M.findMatch(db, db.map.get(id)); if (x?.auto) { await link(x); l++; } }
+  } finally {
+    const changes = track; track = null; for (const [id, c] of Object.entries(changes)) c.at = recs[id]?.updatedAt;
+    if (Object.keys(changes).length) { imports = [...imports, { time: Date.now(), n, m, u, changes }].slice(-10); await S.setMeta('imports', imports); }
+  }
+  imp = null; await keepImp(); dlg.close(); render(); toast(`${n} neu, ${m} verbunden, ${u} Umbuchungen${l ? `, ${l} verrechnet` : ''}`);
+}
+
+const undoButton = () => imports.length ? html`<button data-act="undoimport">Letzten Import rückgängig machen</button>` : '';
+async function undoImport() {
+  const e = imports.at(-1); if (!e) return;
+  const added = Object.entries(e.changes).filter(([id, c]) => (!c.before || c.before.deleted) && recs[id]?.type === 'tx' && !recs[id].deleted), touched = added.filter(([id, c]) => recs[id].updatedAt !== c.at).length;
+  const when = new Date(e.time).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
+  if (!confirm(`Import vom ${when} rückgängig machen?\n\n${added.length} importierte Buchungen werden entfernt, deine vorherigen Einträge bekommen ihren alten Stand.${touched ? `\n\nAchtung: ${touched} davon hast du danach bearbeitet. Diese Änderungen und angehängte Belege gehen verloren.` : ''}`)) return;
+  const files = added.flatMap(([id]) => recs[id].files ?? []), list = B.undo(recs, e);
+  if (list.length) await save(...list);
+  for (const f of files) await S.delFile(f.id);
+  imports = imports.slice(0, -1); await S.setMeta('imports', imports); render(); toast(`${added.length} Buchungen entfernt`);
+}
+
+// ---------- Abrechnung ----------
+async function report(by, name) {
+  const list = by === 'proj' ? db.tx.filter(t => t.kind === 'exp' && t.proj === name) : owedTx(name);
+  if (!list.length) return toast('Es gibt nichts abzurechnen.');
+  list.sort((a, b) => a.date.localeCompare(b.date));
+  const cost = t => by === 'proj' ? t.cents : db.rest.get(t.id), urls = [], pdfs = [];
+  const figs = [];
+  let nr = 0; const num = new Map();
+  for (const t of list) for (const f of t.files ?? []) {
+    nr++; num.set(t.id, [...(num.get(t.id) ?? []), nr]);
+    const blob = await billFile(f); if (!blob) continue;
+    if (blob.type.startsWith('image/')) { const u = URL.createObjectURL(blob); urls.push(u); figs.push(html`<figure><p>Beleg ${nr}: ${t.who}, ${M.dateDe(t.date)}, ${euro(t.cents)}</p><img src="${u}" alt=""></figure>`); } else pdfs.push(`Beleg ${nr}: ${f.name}`);
+  }
+  $('#print').innerHTML = html`<h1>Abrechnung ${name}</h1><p>Erstellt am ${M.dateDe(today())}</p><table><thead><tr><th>Datum</th><th>Laden</th><th>Zweck</th><th>Beleg</th><th class="num">Betrag</th></tr></thead><tbody>${list.map(t => html`<tr><td>${M.dateDe(t.date)}</td><td>${t.who}</td><td>${t.note}</td><td>${(num.get(t.id) ?? []).join(', ') || '–'}</td><td class="num">${euro(cost(t))}</td></tr>`)}<tr><th colspan="4">Summe</th><th class="num">${euro(list.reduce((s, t) => s + cost(t), 0))}</th></tr></tbody></table>${pdfs.length ? html`<p>Als eigene PDF-Datei beilegen: ${pdfs.join('; ')}</p>` : ''}${figs}`;
+  await Promise.all([...$('#print').querySelectorAll('img')].map(i => i.decode().catch(() => {})));
+  window.addEventListener('afterprint', () => { urls.forEach(u => URL.revokeObjectURL(u)); $('#print').innerHTML = ''; }, { once: true });
+  window.print();
+}
+
+// ---------- Sicherung und PIN ----------
+let lastBackup = 0;
+function backupHint() {
+  const day = 864e5, now = Date.now(); if (!db.tx.length || now - lastBackup < 30 * day || now - (+localStorage.backupLater || 0) < 7 * day) return '';
+  return html`<div class="card"><h2>Zeit für eine Sicherung</h2><p class="s">${lastBackup ? `Die letzte ist ${Math.floor((now - lastBackup) / day)} Tage alt.` : 'Auf diesem Gerät ist noch keine Sicherung vermerkt.'} Geht das Gerät kaputt, holst du damit alles zurück.</p><div class="seg"><button data-act="backup">Sicherung speichern</button><button data-act="later">In einer Woche</button></div></div>`;
+}
+let pinSet = null, restoreBox = null, code = '';
+async function download(name, blob) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+async function backupForm() {
+  // Ein Code für alle Sicherungen: schon beim ersten Anzeigen merken.
+  code = await S.getMeta('code'); if (!code) { code = C.newCode(); await S.setMeta('code', code); }
+  show(html`<form data-form="backup">${head('Sicherung speichern')}<p>Dein Code gilt für alle Sicherungen von diesem Gerät, du speicherst ihn also nur einmal. Bewahre ihn getrennt von der Datei auf. Ohne ihn lässt sie sich nicht öffnen.</p>${codeBox(code)}<div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Code ist notiert, Datei speichern</button></form>`);
+}
+async function submitBackup() {
+  const files = {};
+  for (const t of db.tx) for (const f of t.files ?? []) { const b = await billFile(f); if (b) files[f.id] = { type: b.type, data: C.b64(new Uint8Array(await b.arrayBuffer())) }; }
+  await download(`finanzen-${today()}.sicherung`, new Blob([await C.encrypt({ records: recs, files }, code)]));
+  lastBackup = Date.now(); await S.setMeta('lastBackup', lastBackup); dlg.close(); render(); toast('Sicherung erstellt');
+}
+async function loadFile(file) {
+  let box; try { box = JSON.parse(await file.text()); } catch { return problem('Datei nicht geladen', [{ name: file.name, text: 'Das ist keine Sicherung dieser App.' }]); }
+  if (box.format === 'finanzen-start') return takeOver(box);
+  if (box.format !== 'finanzen-sicherung') return problem('Datei nicht geladen', [{ name: file.name, text: 'Das ist keine Sicherung dieser App.' }]);
+  restoreBox = box;
+  show(html`<form data-form="restore">${head('Sicherung laden')}<label>Code<input name="code" autocomplete="off" autocapitalize="characters"></label><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Laden</button></form>`);
+}
+async function submitRestore() {
+  let data; try { data = await C.decrypt(restoreBox, val('code')); } catch { return fail('Der Code passt nicht zu dieser Datei.'); }
+  for (const [id, f] of Object.entries(data.files)) await S.putFile(id, new Blob([C.unb64(f.data)], { type: f.type }));
+  // Auf einem neuen Gerät gilt der bisherige Code weiter.
+  if (!await S.getMeta('code')) await S.setMeta('code', C.clean(val('code')).match(/.{4}/g).join('-'));
+  dlg.close(); await takeOver(data);
+}
+async function takeOver(data) {
+  recs = await S.saveRecords(data.records); db = M.build(recs); channel?.postMessage('neu');
+  enter(); toast(`${db.tx.length} Einträge geladen`);
+}
+function pinForm() { show(html`<form data-form="pin">${head('PIN festlegen')}<label>PIN mit 4 bis 8 Ziffern<input name="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><label>PIN wiederholen<input name="pin2" type="password" inputmode="numeric" autocomplete="off" maxlength="8"></label><p class="s">Die PIN ist eine Bildschirmsperre. Vergisst du sie, musst du die App zurücksetzen und eine Sicherung laden.</p><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button></form>`); }
+async function submitPin() {
+  const p = val('pin'); if (!/^\d{4,8}$/.test(p)) return fail('Bitte 4 bis 8 Ziffern eingeben.');
+  if (p !== val('pin2')) return fail('Die beiden PINs sind verschieden.');
+  pinSet = await C.hashPin(p); await S.setMeta('pin', pinSet); dlg.close(); render(); toast('PIN gespeichert');
+}
+let resume = false;
+function lock() {
+  resume = !!imp && dlg.open && !!dlg.querySelector('[data-form=bank]');
+  unlocked = false; showHome = false; if (helpDlg.open) helpDlg.close(); if (dlg.open) dlg.close(); nav.hidden = true;
+  view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN" autofocus><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Öffnen</button><button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
+  view.querySelector('input').focus();
+}
+async function forgot() {
+  if (!confirm('Zum Zurücksetzen werden alle Einträge und Belege auf diesem Gerät gelöscht. Ohne Sicherung sind sie verloren. Wirklich zurücksetzen?')) return;
+  await S.wipe(); location.reload();
+}
+let tries = 0;
+async function submitUnlock() {
+  const i = view.querySelector('input'), h = await C.hashPin(i.value, pinSet.salt);
+  if (h.hash === pinSet.hash) { tries = 0; return enter(); }
+  i.value = ''; fail('Die PIN stimmt nicht.');
+  if (++tries >= 5) { i.disabled = true; fail('Zu viele Versuche. Warte 30 Sekunden.'); setTimeout(() => { i.disabled = false; fail(''); i.focus(); }, 30000); }
+}
+function enter() {
+  unlocked = true;
+  if (!db.cats.length) { nav.hidden = true; view.innerHTML = html`<div class="lock"><h1>Finanzen</h1><p class="s">Lade deine Startdatei oder eine Sicherung.</p><div class="seg" style="justify-content:center"><button class="main" data-act="restore">Datei laden</button>${O.ready() && html`<button data-act="msin">Mit OneDrive verbinden</button>`}<button data-act="empty">Leer starten</button></div></div>`; syncSoon(0); return; }
+  render(); syncSoon(0); if (resume) { resume = false; if (imp) bankView(); } if (new URLSearchParams(location.search).has('neu')) { history.replaceState(history.state, '', './'); txForm(); }
+  if (new URLSearchParams(location.search).has('geteilt')) { history.replaceState(history.state, '', './'); takeShared().catch(oops); }
+}
+async function startEmpty() {
+  const mk = (type, kind, names) => names.map((name, i) => ({ id: `${type}:${kind}:${name}`, type, kind, name, order: i }));
+  await save(...mk('cat', 'exp', ['Essen', 'Wohnen', 'Auto', 'Kleidung', 'Freizeit', 'Gesundheit', 'Geschenke', 'Sonstiges']), ...mk('cat', 'inc', ['Lohn', 'Erstattung', 'Geschenk', 'Sonstiges']), ...mk('place', 'giro', ['Konto']), ...mk('place', 'cash', ['Geldbeutel']), ...mk('place', 'home', ['Zuhause']));
+  enter();
+}
+
+// ---------- Ereignisse ----------
+const go = (p, f) => visit(() => { page = p; detail = null; limit = 60; if (f) filter = f; });
+const ACT = {
+  go: d => go(d.page, d.page === 'list' ? { q: '', cat: '', month: '' } : null), month: d => { month = M.addMonth(month, +d.n); render(); }, new: () => txForm(), tx: d => txDetail(d.id), edittx: d => txForm(db.map.get(d.id)),
+  hide: d => { const p = db.places.find(x => x.id === d.id); setHidden([p], !isHidden(p)); [...view.querySelectorAll('[data-act=hide]')].find(b => b.dataset.id === d.id)?.focus(); }, hideall: () => { setHidden(db.places, !allHidden(db.places)); view.querySelector('[data-act=hideall]')?.focus(); }, cat: d => go('list', { q: '', cat: d.cat, month }), more: () => { limit += 100; render(); },
+  detail: d => visit(() => { detail = d.id; }), back: () => visit(() => { detail = null; }), counts: countForm, forgot,
+  copycode: async (d, el) => {
+    const span = el.parentElement.querySelector('span');
+    try { await navigator.clipboard.writeText(span.textContent); el.innerHTML = 'Kopiert'; setTimeout(() => el.innerHTML = html`${icon('copy')}Kopieren`, 2500); }
+    catch { getSelection().selectAllChildren(span); el.innerHTML = 'Markiert, Strg+C'; }
+  }, undoimport: undoImport,
+  onlyopen: () => { filter.open = !filter.open; limit = 60; render(); }, lent: () => go('list', { q: '', cat: '', month, open: true }), showopen: () => go('list', { q: '', cat: '', month: '', open: true }),
+  msin: () => O.login(), syncnow: async () => { await syncNow(); if (link365.state === 'ok') toast('Abgeglichen'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(link365.text),
+  msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und in OneDrive erhalten.')) return; await O.disconnect(); link365 = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
+  bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
+  report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
+  pinoff: async () => { if (!confirm('PIN wirklich entfernen? Dann kann jeder an diesem Gerät deine Finanzen sehen.')) return; pinSet = null; await S.setMeta('pin', null); render(); },
+  look: d => { localStorage[d.k] = d.v; theme(); render(); $(`[data-act=look][data-k=${d.k}][data-v=${d.v}]`)?.focus(); },
+  linkyes: async () => { const m = suggestions()[0]; if (m) await link(m); render(); toast('Verrechnet'); }, linkno: async () => { const m = suggestions()[0]; if (m) await link(m, 'nein'); render(); },
+  unlink: async d => { await save({ ...recs[d.id], status: 'nein' }); render(); txDetail(d.tx); },
+  linkadd: async d => { const o = $('#other').value, t = db.map.get(d.id), [e, i] = t.kind === 'exp' ? [d.id, o] : [o, d.id]; await save({ id: `l:${e}:${i}`, type: 'link', exp: e, inc: i, cents: Math.min(db.rest.get(e), db.rest.get(i)), status: 'ok', auto: false }); render(); txDetail(d.id); },
+  settle: async d => { const t = db.map.get(d.id); await save({ ...t, settled: !t.settled }); render(); txDetail(d.id); },
+  deltx: async d => { const t = db.map.get(d.id); if (!confirm('Diesen Eintrag mit Belegen löschen?')) return; await remove(t); for (const f of t.files ?? []) await S.delFile(f.id); dlg.close(); render(); toast('Gelöscht'); },
+  planrun: async d => { const p = recs[d.id], t = today(); await save({ id: uid(), type: 'tx', kind: 'move', cents: p.monthly, date: t, month: t.slice(0, 7), who: '', note: p.name, cat: '', place: p.from, to: p.to, plan: p.id, proj: '', created: Date.now() }); render(); toast('Sparplan gebucht'); },
+  quick: d => { const w = dlg.querySelector('[name=who]'); w.value = d.who; autofill(); const c = dlg.querySelector('[name=cat]'); if ([...c.options].some(o => o.value === d.cat)) { c.value = d.cat; form.touched.add('cat'); } dlg.querySelectorAll('[data-group=place] button').forEach((b, i, all) => { if ([...all].some(x => x.dataset.v === d.place)) b.setAttribute('aria-pressed', b.dataset.v === d.place); }); if (!val('cents')) dlg.querySelector('.amount').focus(); },
+  again: d => { const { kind, cents, who, note, cat, place, to, proj, forWho } = db.map.get(d.id); txForm({ id: uid(), type: 'tx', kind, cents, date: today(), who: who ?? '', note: note ?? '', cat: cat ?? '', place, ...(to ? { to } : {}), proj: proj ?? '', forWho: forWho ?? '' }, true); },
+  later: () => { localStorage.backupLater = Date.now(); render(); },
+  seg: (d, el) => {
+    if (el.parentElement.dataset.group === 'kind') { const t = keep(); t.kind = d.v; t.cat = ''; form.touched.delete('cat'); el.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === el)); fields(t); if (t.kind !== 'move') autofill(); return; }
+    el.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === el));
+  },
+  file: d => pickFile(!!d.cam, addFile), unfile: d => { form.files = form.files.filter(f => f.id !== d.id); drawFiles(); },
+  openfile: async d => { const b = await billFile(db.tx.flatMap(t => t.files ?? []).find(f => f.id === d.id)); if (!b) return toast('Der Beleg ist gerade nicht erreichbar.'); download(d.name, b); },
+};
+const FORMS = { split: submitSplit, code: submitCode, bank: submitBank, tx: submitTx, edit: submitEdit, count: submitCount, backup: submitBackup, restore: submitRestore, pin: submitPin, unlock: submitUnlock };
+const oops = e => { console.error(e); toast('Das hat nicht geklappt. Bitte noch einmal versuchen.'); };
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) Promise.resolve().then(() => ACT[b.dataset.act](b.dataset, b)).catch(oops); });
+// Enter in einem Textfeld bestätigt nur das Feld und startet nicht den ganzen Import.
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-form=bank] input:not([type=checkbox])')) { e.preventDefault(); e.target.blur(); } });
+let busy = false;
+document.addEventListener('submit', async e => { e.preventDefault(); if (busy) return; busy = true; try { await FORMS[e.target.dataset.form](); } catch (x) { oops(x); } finally { busy = false; } });
+document.addEventListener('change', e => {
+  if (splitting && e.target.closest('[data-part]')) return partInput(e.target);
+  const n = e.target.name;
+  if (form && ['cat', 'proj', 'forWho'].includes(n)) { form.touched.add(n); $('#wage')?.toggleAttribute('hidden', val('cat') !== 'Lohn'); }
+  if (form && (n === 'who' || n === 'note')) autofill();
+  if (form?.isNew && n === 'date' && dlg.querySelector('[name=month]') && e.target.value) dlg.querySelector('[name=month]').value = wageMonth(e.target.value);
+  if (imp && !e.target.dataset.bplace && e.target.closest('[data-form=bank]')) bankInput(e.target, true), keepImp();
+  if (e.target.dataset.dplace) { imp.depots[e.target.dataset.dplace].place = e.target.value; bankView(); }
+  if (e.target.dataset.bplace) { Object.assign(imp.list[e.target.dataset.bplace], { place: e.target.value, sure: true }); bankView(); }
+  if (e.target.id === 'fcat') { filter.cat = e.target.value; render(); } if (e.target.id === 'fmonth') { filter.month = e.target.value; render(); }
+});
+document.addEventListener('input', e => { if (e.target.id === 'helpq') return helpList(e.target.value); if (splitting && e.target.closest('[data-part]')) return partInput(e.target); if (imp && e.target.closest('[data-form=bank]') && e.target.matches('input:not([type=checkbox])')) bankInput(e.target, false), keepImp(); if (e.target.id === 'q') { filter.q = e.target.value; const p = e.target.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(p, p); } });
+document.addEventListener('toggle', e => { if (imp && e.target.isConnected) { if (e.target.matches?.('.card[data-row] > details')) fold(e.target.parentElement, e.target.open); else if (e.target.dataset?.sec) imp.secs.set(e.target.dataset.sec, e.target.open); } const k = e.target.dataset?.card; if (k) openCards[e.target.open ? 'add' : 'delete'](k); }, true);
+function closed() {
+  if (form) for (const id of form.added) S.delFile(id);
+  form = null; editing = null; splitting = null; if (!dlg.open) delete sessionStorage.importOpen; if (imp && unlocked) render(); // zeigt "Import fortsetzen"
+  if (history.state?.dlg && !selfBack) { selfBack = true; history.back(); }
+}
+// Sofort aufräumen, denn das close-Ereignis kommt verspätet. Es bleibt für die Escape-Taste nötig.
+dlg.close = () => { HTMLDialogElement.prototype.close.call(dlg); closed(); };
+dlg.addEventListener('close', () => { if (!dlg.open) closed(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); else if (pinSet && unlocked && Date.now() - hiddenAt > 3e5) lock(); else if (Date.now() - hiddenAt > 3e4) syncSoon(0); });
+addEventListener('online', () => syncSoon(0));
+wide.addEventListener('change', () => { if (!dlg.open) render(); });
+const theme = () => { for (const k of Object.keys(LOOK)) { const v = localStorage[k]; if (v && !['auto', 'blue', 'm'].includes(v)) document.documentElement.dataset[k] = v; else delete document.documentElement.dataset[k]; } };
+addEventListener('storage', e => { if (e.key in LOOK || e.key === 'hidden') { theme(); if (unlocked && !dlg.open) render(); } });
+
+theme();
+recs = await S.loadRecords(); db = M.build(recs); pinSet = await S.getMeta('pin'); imports = await S.getMeta('imports') ?? []; lastBackup = await S.getMeta('lastBackup') ?? 0;
+restore(history.state); if (history.state?.dlg) history.replaceState(snap(), '');
+navigator.storage?.persist?.();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+if (O.ready()) {
+  const back = await O.finishLogin(); link365.on = await O.connected();
+  if (back === false) { link365.state = 'login'; link365.text = 'Bitte melde dich einmal neu bei Microsoft an.';
+    // Bei der stillen Erneuerung ist eine Ablehnung normal, sonst hilft die Meldung bei der Einrichtung.
+    if (O.loginError && !/login_required|interaction_required|AADSTS50058/.test(O.loginError)) setTimeout(() => show(html`${head('Anmeldung nicht möglich')}<p>Microsoft meldet:</p><p class="s">${O.loginError}</p>`), 300);
+  }
+  // Microsoft beendet die Anmeldung nach 24 Stunden. Beim Start wird sie möglichst unsichtbar erneuert.
+  else if (back === null && link365.on && navigator.onLine && !location.search && await O.loginOld() && !sessionStorage.renewed) { sessionStorage.renewed = '1'; await O.login(true); await new Promise(() => {}); }
+}
+const kept = await S.getMeta('import'), again = !!sessionStorage.importOpen;
+if (kept?.v === 1) imp = { ...kept, joining: '', ok: kept.ok ?? new Set(), folds: new Set(), secs: new Map() };
+if (pinSet) { lock(); resume = again && !!imp; } else { resume = again && !!imp; enter(); }
