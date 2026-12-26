@@ -96,14 +96,16 @@ export function balance(db, place) {
   return sum;
 }
 export function available(db, month) {
-  let known = false, money = 0;
-  for (const p of db.places) if (LIQUID.includes(p.kind)) {
-    const b = balance(db, p.id);
-    if (b !== null) { known = true; money += b; }
+  // keep = was auf dem Konto bleiben soll. Beim Tagesgeld zählt auf Wunsch (surplus) nur, was darüber liegt.
+  let known = false, money = 0, keep = 0, extra = 0;
+  for (const p of db.places) {
+    const liquid = LIQUID.includes(p.kind); if (!liquid && !(p.kind === 'savings' && p.surplus)) continue;
+    const b = balance(db, p.id); if (b === null) continue;
+    if (liquid) { known = true; money += b; keep += p.keep ?? 0; } else extra += Math.max(0, b - (p.keep ?? 0));
   }
   const pending = db.plans.filter(p => !p.paused && (p.start ?? '') <= month && !planBooked(db, p, month));
   const reserved = pending.reduce((s, p) => s + p.monthly, 0);
-  return { known, money, reserved, free: money - reserved };
+  return { known, money, keep, extra, reserved, free: money + extra - keep - reserved };
 }
 export const wageMonth = d => +d.slice(8) <= 15 ? addMonth(d.slice(0, 7), -1) : d.slice(0, 7);
 // Monat aus dem Zweck ("Lohn Oktober", "Gehalt 10/2026"), sonst nach Zahltag geschätzt.

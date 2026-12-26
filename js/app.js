@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 45; // immer gleich der Zahl in sw.js
+const VERSION = 46; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -91,9 +91,9 @@ const PAGES = {
   start() {
     const now = today().slice(0, 7), a = M.available(db, now), st = M.stats(db, l => l.month === month, true), home = db.places.filter(p => p.kind === 'home'), shut = allHidden(db.places.filter(p => M.LIQUID.includes(p.kind)));
     const sug = suggestions(), max = st.cats[0]?.[1] ?? 1, left = st.inc - st.exp;
-    return html`${imp ? html`<div class="card r"><span>Angefangener Bankimport<br><span class="s">${[...imp.list, ...imp.depots].map(l => l.name).filter((n, i, a) => a.indexOf(n) === i).join(', ')} · noch nicht übernommen</span></span><span class="seg" style="margin:0">${impButtons()}</span></div>` : ''}<div class="cols"><div><div class="r"><span class="s">Frei verfügbar</span><span class="r" style="gap:0">${db.places.length > 0 && eye(allHidden(db.places), 'Alle Kontostände')}<button class="mob gear" data-act="go" data-page="settings">${icon('gear')}Einstellungen</button></span></div>
+    return html`${imp ? html`<div class="card r"><span>Angefangener Bankimport<br><span class="s">${[...imp.list, ...imp.depots].map(l => l.name).filter((n, i, a) => a.indexOf(n) === i).join(', ')} · noch nicht übernommen</span></span><span class="seg" style="margin:0">${impButtons()}</span></div>` : ''}<div class="cols"><div><div class="r"><span class="s">Zum Ausgeben</span><span class="r" style="gap:0">${db.places.length > 0 && eye(allHidden(db.places), 'Alle Kontostände')}<button class="mob gear" data-act="go" data-page="settings">${icon('gear')}Einstellungen</button></span></div>
     ${a.known ? html`<div class="big num ${a.free < 0 && !shut ? 'neg' : ''}">${shut ? MASK : bal(a.free)}</div>` : html`<p>Trag einmal ein, wie viel Geld du gerade hast.</p><button class="main" data-act="counts">Stand eintragen</button>`}
-    ${a.known && html`<div style="margin-top:8px">${db.places.filter(p => M.LIQUID.includes(p.kind)).map(p => html`<div class="r s"><span>${p.name}</span><span class="num">${placeBal(p)}</span></div>`)}${a.reserved > 0 && html`<div class="r s"><span>Vorgemerkt für Sparpläne</span><span class="num">−${euro(a.reserved)}</span></div>`}</div>`}
+    ${a.known && html`<div style="margin-top:8px">${db.places.filter(p => M.LIQUID.includes(p.kind)).map(p => html`<div class="r s"><span>${p.name}${keepNote(p)}</span><span class="num">${placeBal(p)}</span></div>`)}${a.extra > 0 && html`<div class="r s"><span>Vom Ersparten über deinem Ziel</span><span class="num">${db.places.some(p => p.surplus && isHidden(p)) ? MASK : `+${euro(a.extra)}`}</span></div>`}${a.keep > 0 && html`<div class="r s"><span>Bleibt als Mindestbetrag liegen</span><span class="num">−${euro(a.keep)}</span></div>`}${a.reserved > 0 && html`<div class="r s"><span>Vorgemerkt für Sparpläne</span><span class="num">−${euro(a.reserved)}</span></div>`}<button data-act="keeps" style="margin-top:8px">Mindestbeträge und Sparziele</button></div>`}
     ${home.map(p => html`<div class="card r"><span>${p.name}</span><span class="r"><span class="num">${placeBal(p)}</span>${eye(isHidden(p), p.name, p.id)}</span></div>`)}
     ${sug[0] && html`<div class="card"><h2>Gehört das zusammen?</h2><p class="s">${sug[0].parts.map(p => `${p.exp.who} ${euro(p.exp.cents)} (${M.dateDe(p.exp.date)})`).join(' + ')} und ${euro(sug[0].inc.cents)} von ${sug[0].inc.who || 'unbekannt'} (${M.dateDe(sug[0].inc.date)}${sug[0].inc.note ? ', ' + sug[0].inc.note : ''})</p><div class="seg"><button data-act="linkyes">Ja, verrechnen</button><button data-act="linkno">Nein</button></div>${sug.length > 1 && html`<p class="s">${sug.length - 1} weitere danach</p>`}</div>`}${openSum(db.tx) > 0 && html`<button class="card row open" data-act="showopen"><span>Noch offen für dich<br><span class="s">${db.tx.filter(openRest).length} Auslagen</span></span>${openTag(openSum(db.tx))}</button>`}${planCard()}${syncHint()}${backupHint()}</div>
     <div><div class="card">${monthPick()}<div class="r"><span>Übrig</span><strong class="num ${left < 0 ? 'neg' : ''}">${signed(left)}</strong></div><div class="r s"><span>Einnahmen</span><span class="num">${euro(st.inc)}</span></div><div class="r s"><span>Ausgaben</span><span class="num">${euro(st.exp)}</span></div>${st.lent > 0 && html`<button class="cat s lent" data-act="lent"><span class="r"><span>Ausgelegt, noch offen</span><span class="num">${euro(st.lent)}</span></span></button>`}${month === now && !st.wage && html`<p class="s">Lohn noch offen. Er zählt hier, sobald er da ist.</p>`}</div>
@@ -122,7 +122,7 @@ const PAGES = {
   settings() {
     const look = (k, std, list) => html`<div class="seg" role="group" aria-label="${LOOK[k]}">${list.map(([v, n]) => html`<button data-act="look" data-k="${k}" data-v="${v}" aria-pressed="${(localStorage[k] ?? std) === v}">${k === 'accent' && html`<span class="dot" data-accent="${v}"></span>`}${n}</button>`)}</div>`;
     return html`<div class="r">${wide.matches ? '' : html`<button class="x-close" data-act="go" data-page="start" aria-label="Zurück">${icon('left')}</button>`}<h1 style="flex:1">Einstellungen</h1><button data-act="help">Hilfe</button></div><div class="masonry">
-    <div class="card"><div class="r"><h2>Konten und Bargeld</h2>${db.places.length > 0 && eye(allHidden(db.places), 'Alle Kontostände')}</div>${db.places.map(p => html`<div class="acct"><button class="row" data-act="edit" data-type="place" data-id="${p.id}"><span>${p.name}</span><span class="num">${placeBal(p)}</span></button>${eye(isHidden(p), p.name, p.id)}</div>`)}<div class="seg"><button data-act="counts">Stand eintragen</button><button data-act="edit" data-type="place">Neues Konto</button></div></div>
+    <div class="card"><div class="r"><h2>Konten und Bargeld</h2>${db.places.length > 0 && eye(allHidden(db.places), 'Alle Kontostände')}</div>${db.places.map(p => html`<div class="acct"><button class="row" data-act="edit" data-type="place" data-id="${p.id}"><span>${p.name}</span><span class="num">${placeBal(p)}</span></button>${eye(isHidden(p), p.name, p.id)}</div>`)}<div class="seg"><button data-act="counts">Stand eintragen</button><button data-act="edit" data-type="place">Neues Konto</button><button data-act="keeps">Mindestbeträge und Sparziele</button></div></div>
     <div class="card"><h2>Bankumsätze</h2><p class="s">Exportiere die Umsätze im Online-Banking als CSV und lade die Datei hier. Sie wird nur auf diesem Gerät gelesen.</p>${M.bankUntil(db).map(([p, d]) => html`<div class="r s"><span>${p}</span><span>Umsätze bis ${M.dateDe(d)}</span></div>`)}<div class="seg">${impButtons()}<button data-act="bank">Bank-CSV laden</button>${undoButton()}</div></div>
     <div class="card"><div class="r"><h2>Kategorien</h2><button class="add" data-act="edit" data-type="cat" aria-label="Neue Kategorie" title="Neue Kategorie">${icon('plus')}</button></div>${['exp', 'inc'].map(k => html`<p class="s">${k === 'exp' ? 'Ausgaben' : 'Einnahmen'}</p><div class="seg">${db.cats.filter(c => c.kind === k).map(c => html`<button data-act="edit" data-type="cat" data-id="${c.id}">${c.name}</button>`)}</div>`)}</div>
     <div class="card"><h2>Aussehen</h2><p class="s">Helligkeit</p>${look('theme', 'auto', [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']])}<p class="s">Farbe</p>${look('accent', 'blue', [['blue', 'Blau'], ['teal', 'Türkis'], ['green', 'Grün'], ['violet', 'Violett'], ['pink', 'Pink']])}<p class="s">Schriftgröße</p>${look('size', 'm', [['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']])}</div>
@@ -132,8 +132,32 @@ const PAGES = {
     <div class="card"><h2>Abgleich mit dem Handy</h2>${syncCard()}</div></div>`;
   },
 };
+// Mindestbetrag auf Girokonto und im Geldbeutel, Notgroschen oder Sparziel auf dem Ersparten.
+const KEEPS = ['giro', 'cash', 'savings', 'depot'];
+function keepNote(p) {
+  const b = p.keep > 0 && !isHidden(p) ? M.balance(db, p.id) : null;
+  return b !== null && b < p.keep ? html` <span class="neg">· ${euro(p.keep - b)} unter dem Mindestbetrag</span>` : '';
+}
+function goalBar(p) {
+  if (!(p.keep > 0)) return ''; if (isHidden(p)) return html`<div class="s">Ziel ${euro(p.keep)}</div>`;
+  const b = M.balance(db, p.id) ?? 0, left = p.keep - b;
+  return html`<span class="bar" style="display:block"><i style="width:${Math.max(0, Math.min(100, Math.round(b / p.keep * 100)))}%"></i></span><div class="s">Ziel ${euro(p.keep)} · ${left > 0 ? `noch ${euro(left)}` : left < 0 ? `erreicht, ${euro(-left)} darüber` : 'erreicht'}</div>`;
+}
+function keepForm() {
+  const part = (title, text, kinds, hint) => { const l = db.places.filter(p => kinds.includes(p.kind)); return l.length ? html`<div class="card"><h2>${title}</h2><p class="s">${text}</p>${l.map(p => html`<label>${p.name}<input name="k_${p.id}" inputmode="decimal" autocomplete="off" placeholder="${hint}" value="${p.keep > 0 ? M.plain(p.keep) : ''}"></label>${p.kind === 'savings' ? html`<label class="r"><span>Was darüber liegt, darf ich ausgeben</span><input type="checkbox" name="s_${p.id}" ${p.surplus ? new Raw('checked') : ''}></label>` : ''}`)}</div>` : ''; };
+  show(html`<form data-form="keeps">${head('Mindestbeträge und Sparziele')}${part('Mindestbetrag', 'So viel soll immer auf dem Konto bleiben. Der Betrag wird von „Zum Ausgeben“ abgezogen.', ['giro', 'cash'], 'kein Mindestbetrag')}${part('Notgroschen oder Sparziel', 'Auf der Startseite siehst du unter „Rücklagen und Sparpläne“, wie weit du bist.', ['savings', 'depot'], 'kein Ziel')}<div class="foot"><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Speichern</button></div></form>`);
+}
+async function submitKeeps() {
+  const out = [];
+  for (const p of db.places.filter(p => KEEPS.includes(p.kind))) {
+    const text = val('k_' + p.id), keep = text && !/^[0,.]+$/.test(text) ? M.parseAmount(text) : 0, surplus = !!dlg.querySelector(`[name="s_${p.id}"]`)?.checked;
+    if (keep === null) return fail(`Der Betrag bei ${p.name} ist nicht gültig, zum Beispiel 500 oder 500,00.`);
+    if (keep !== (p.keep ?? 0) || surplus !== !!p.surplus) out.push({ ...p, keep, surplus });
+  }
+  if (out.length) await save(...out); dlg.close(); render(); toast('Gespeichert');
+}
 function plans(now) {
-  return html`${db.places.filter(p => ['savings', 'depot'].includes(p.kind)).map(p => html`<div class="r" style="margin-bottom:10px"><span>${p.name}</span><span class="num">${placeBal(p)}</span></div>`)}${db.plans.map(p => { const shut = db.places.some(x => x.id === p.to && isHidden(x)), saved = M.planSaved(db, p), done = M.planBooked(db, p, now); return html`<div style="margin-bottom:14px"><button class="cat" data-act="edit" data-type="plan" data-id="${p.id}"><span class="r"><span>${p.name}</span><span class="num">${shut ? MASK : euro(saved)}${p.goal ? ` von ${euro(p.goal)}` : ''}</span></span>${p.goal > 0 && !shut && html`<span class="bar" style="display:block"><i style="width:${Math.min(100, Math.round(saved / p.goal * 100))}%"></i></span>`}</button><div class="r s"><span>${euro(p.monthly)} im Monat, ${place(p.from)} → ${place(p.to)}${p.paused ? ', pausiert' : ''}</span>${p.paused ? '' : (p.start ?? '') > now ? html`<span>ab ${M.monthName(p.start)}</span>` : done ? html`<span>ausgeführt</span>` : html`<button data-act="planrun" data-id="${p.id}">Ausgeführt</button>`}</div></div>`; })}${!db.plans.length && html`<p class="s">Hier legst du deine monatlichen Sparpläne an. Sie werden vom freien Geld abgezogen.</p>`}<button data-act="edit" data-type="plan">Neuer Sparplan</button>`;
+  return html`${db.places.filter(p => ['savings', 'depot'].includes(p.kind)).map(p => html`<div style="margin-bottom:12px"><div class="r"><span>${p.name}</span><span class="num">${placeBal(p)}</span></div>${goalBar(p)}</div>`)}${db.plans.map(p => { const shut = db.places.some(x => x.id === p.to && isHidden(x)), saved = M.planSaved(db, p), done = M.planBooked(db, p, now); return html`<div style="margin-bottom:14px"><button class="cat" data-act="edit" data-type="plan" data-id="${p.id}"><span class="r"><span>${p.name}</span><span class="num">${shut ? MASK : euro(saved)}${p.goal ? ` von ${euro(p.goal)}` : ''}</span></span>${p.goal > 0 && !shut && html`<span class="bar" style="display:block"><i style="width:${Math.min(100, Math.round(saved / p.goal * 100))}%"></i></span>`}</button><div class="r s"><span>${euro(p.monthly)} im Monat, ${place(p.from)} → ${place(p.to)}${p.paused ? ', pausiert' : ''}</span>${p.paused ? '' : (p.start ?? '') > now ? html`<span>ab ${M.monthName(p.start)}</span>` : done ? html`<span>ausgeführt</span>` : html`<button data-act="planrun" data-id="${p.id}">Ausgeführt</button>`}</div></div>`; })}${!db.plans.length && html`<p class="s">Hier legst du deine monatlichen Sparpläne an. Sie werden vom verfügbaren Geld abgezogen.</p>`}<button data-act="edit" data-type="plan">Neuer Sparplan</button>`;
 }
 const owedTx = n => db.tx.filter(t => t.kind === 'exp' && t.forWho === n && !t.settled && db.rest.get(t.id) > 0);
 const owed = n => owedTx(n).reduce((s, t) => s + db.rest.get(t.id), 0);
@@ -1061,7 +1085,7 @@ const ACT = {
   unlinkall: async d => { const l = db.links.filter(l => l.exp === d.id || l.inc === d.id); if (!confirm(`${l.length} Verrechnungen lösen? Die Einträge selbst bleiben erhalten.`)) return; await save(...l.map(x => ({ ...recs[x.id], status: 'nein' }))); render(); txDetail(d.id); },
   settle: async d => { const t = db.map.get(d.id); await save({ ...t, settled: !t.settled }); render(); txDetail(d.id); },
   deltx: async d => { const t = db.map.get(d.id); if (!confirm('Diesen Eintrag mit Belegen löschen?')) return; await remove(t); for (const f of t.files ?? []) await S.delFile(f.id); dlg.close(); render(); toast('Gelöscht'); },
-  budgets: budgetForm, budcat: d => go('list', { q: '', cat: d.cat, month: d.month }),
+  budgets: budgetForm, keeps: keepForm, budcat: d => go('list', { q: '', cat: d.cat, month: d.month }),
   recadd: d => { const r = M.findRecurring(db, today()).find(x => x.id === d.id); if (r) { const { id, n, ...pre } = r; editForm('contract', null, pre); } }, recno: async d => { await save({ id: d.id, type: 'norec' }); render(); },
   newprice: async d => { await save({ ...recs[d.id], cents: +d.cents }); render(); toast('Betrag übernommen'); },
   txcontract: d => { const t = db.map.get(d.id); let k = 1; while (M.addMonths(t.date, k) < today()) k++; editForm('contract', null, { name: t.who, who: t.who, cents: t.cents, every: 1, first: M.addMonths(t.date, k), cat: t.cat, place: t.place }); },
@@ -1076,7 +1100,7 @@ const ACT = {
   file: d => pickFile(!!d.cam, addFile), unfile: d => { form.files = form.files.filter(f => f.id !== d.id); drawFiles(); },
   openfile: async d => { const b = await billFile(db.tx.flatMap(t => t.files ?? []).find(f => f.id === d.id)); if (!b) return toast('Der Beleg ist gerade nicht erreichbar.'); download(d.name, b); },
 };
-const FORMS = { match: submitMatch, split: submitSplit, code: submitCode, ghkey: submitKey, bank: submitBank, tx: submitTx, edit: submitEdit, count: submitCount, budgets: submitBudgets, backup: submitBackup, restore: submitRestore, pin: submitPin, unlock: submitUnlock };
+const FORMS = { keeps: submitKeeps, match: submitMatch, split: submitSplit, code: submitCode, ghkey: submitKey, bank: submitBank, tx: submitTx, edit: submitEdit, count: submitCount, budgets: submitBudgets, backup: submitBackup, restore: submitRestore, pin: submitPin, unlock: submitUnlock };
 const oops = e => { console.error(e); toast('Das hat nicht geklappt. Bitte noch einmal versuchen.'); };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) Promise.resolve().then(() => ACT[b.dataset.act](b.dataset, b)).catch(oops); });
 // Enter in einem Textfeld bestätigt nur das Feld und startet nicht den ganzen Import.
