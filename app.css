@@ -86,3 +86,5 @@ dialog.wide .card[data-row]{display:grid;grid-template-columns:minmax(0,1fr) 280
 
 .steps{margin:12px 0;padding-left:22px}.steps li{margin:8px 0}.steps a{color:var(--a);display:inline-block;padding:4px 0}
 .lock input::placeholder{letter-spacing:normal;color:var(--s)}main:has([name=unlock]){min-height:100vh}
+.bar i.over{background:var(--bad)}.ctr{border-top:1px solid var(--l);padding:4px 0}.ctr .row{border:0}.ctr .r.s{padding-bottom:8px}.card.row>svg{flex:none}.card.row[data-page]{background:var(--c);border:0;border-radius:14px;padding:16px}
+@media(min-width:1000px){.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px;align-items:start}}
