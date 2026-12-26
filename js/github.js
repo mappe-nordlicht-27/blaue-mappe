@@ -6,7 +6,9 @@ import { b64, unb64, clean, newCode, syncKey, seal, unseal } from './crypto.js';
 
 const API = 'https://api.github.com';
 // Öffnet das Formular für den Zugangsschlüssel mit den richtigen Rechten. Das Projekt wählt man dort selbst aus.
-export const KEY_URL = 'https://github.com/settings/personal-access-tokens/new?name=Finanzen&description=Abgleich+der+Finanz-App&expires_in=366&contents=write';
+// Jeder Schlüssel braucht bei GitHub einen eigenen Namen, länger als 365 Tage gilt keiner.
+const keyName = `Finanzen ${/Android|iPhone/.test(navigator.userAgent) ? 'Handy' : 'PC'} ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
+export const KEY_URL = `https://github.com/settings/personal-access-tokens/new?name=${encodeURIComponent(keyName)}&description=Abgleich+der+Finanz-App&expires_in=365&contents=write`;
 export class NeedLogin extends Error {}
 export class NeedCode extends Error {}
 export class Empty extends Error {}
