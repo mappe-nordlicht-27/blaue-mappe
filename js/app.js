@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 37; // immer gleich der Zahl in sw.js
+const VERSION = 38; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -838,9 +838,9 @@ async function submitPin() {
 }
 let resume = false, newer = false;
 function useNewer() { if (newer && !dlg.open && !draftDue && !busy && (unlocked ? document.hidden : !view.querySelector('[name=unlock]')?.value)) location.reload(); }
-// Handys öffnen ihre Tastatur nur nach einem Tippen, deshalb zeigt die App dort eigene Zifferntasten.
-const touch = matchMedia('(pointer: coarse)');
-function digit(n) { const i = view.querySelector('[name=unlock]'); if (!i || i.disabled || busy) return; i.value = n === '' ? i.value.slice(0, -1) : (i.value + n).slice(0, 8); autoUnlock(i); }
+// Zahlentastatur öffnen. Frisch gestartet erlauben Handys das erst nach einem Tippen, deshalb genügt eines irgendwo auf dem Sperrbildschirm.
+function keyboard() { const i = view.querySelector('[name=unlock]'); if (!i || i.disabled) return; if (document.activeElement === i && navigator.userActivation?.isActive) i.blur(); i.focus(); try { navigator.virtualKeyboard?.show(); } catch { /* dann eben erst nach dem Tippen */ } }
+addEventListener('click', e => { if (!unlocked && !e.target.closest('button,a,input,dialog')) keyboard(); });
 // Ist die Länge der PIN bekannt, öffnet die letzte Ziffer die App.
 const autoUnlock = i => { if (i.value) $('#err').textContent = ''; if (pinSet?.len && i.value.length === pinSet.len) i.form.requestSubmit(); };
 async function unlockDone(i) {
@@ -849,11 +849,10 @@ async function unlockDone(i) {
 }
 function lock() {
   if (newer) return location.reload();
-  const pad = touch.matches;
   resume = !!imp && dlg.open && !!dlg.querySelector('[data-form=bank]');
   unlocked = false; showHome = false; if (helpDlg.open) helpDlg.close(); if (dlg.open) dlg.close(); nav.hidden = true;
-  view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="${pad ? 'none' : 'numeric'}" autocomplete="off" maxlength="8" aria-label="PIN" autofocus><div class="err" id="err" role="alert"></div>${pad && html`<div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => html`<button type="button" data-act="digit" data-n="${n}">${n}</button>`)}<span></span><button type="button" data-act="digit" data-n="0">0</button><button type="button" data-act="digit" data-n="" aria-label="Letzte Ziffer löschen">⌫</button></div>`}<button class="main" style="width:100%">Öffnen</button><button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
-  view.querySelector('input').focus();
+  view.innerHTML = html`<form class="lock" data-form="unlock"><h1>Finanzen</h1><input name="unlock" type="password" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="PIN" placeholder="PIN" autofocus><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Öffnen</button><button type="button" class="ghost" data-act="forgot">PIN vergessen</button></form>`;
+  keyboard();
 }
 async function forgot() {
   if (!confirm('Zum Zurücksetzen werden alle Einträge und Belege auf diesem Gerät gelöscht. Ohne Sicherung sind sie verloren. Wirklich zurücksetzen?')) return;
@@ -901,7 +900,7 @@ const ACT = {
   msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
   report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
-  digit: d => digit(d.n), reload: () => location.reload(),
+  reload: () => location.reload(),
   pinoff: async () => { if (!confirm(`PIN wirklich entfernen? Dann kann jeder an ${cloud.on ? 'deinen verbundenen Geräten' : 'diesem Gerät'} deine Finanzen sehen.`)) return; pinSet = null; await S.setMeta('pin', null); await remove({ id: 'pin', type: 'pin' }); render(); },
   look: d => { localStorage[d.k] = d.v; theme(); render(); $(`[data-act=look][data-k=${d.k}][data-v=${d.v}]`)?.focus(); },
   linkyes: async () => { const m = suggestions()[0]; if (m) await link(m); render(); toast('Verrechnet'); }, linkno: async () => { const m = suggestions()[0]; if (m) await link(m, 'nein'); render(); },
