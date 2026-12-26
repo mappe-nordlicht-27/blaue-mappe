@@ -1,4 +1,4 @@
-const C = 'finanzen-38', F = ['./', 'app.css', 'icon.svg', 'manifest.webmanifest', 'js/app.js', 'js/model.js', 'js/store.js', 'js/crypto.js', 'js/bank.js', 'js/help.js', 'js/github.js', 'config.js'];
+const C = 'finanzen-39', F = ['./', 'app.css', 'icon.svg', 'manifest.webmanifest', 'js/app.js', 'js/model.js', 'js/store.js', 'js/crypto.js', 'js/bank.js', 'js/help.js', 'js/github.js', 'config.js'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(F.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C && x !== 'geteilt').map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
