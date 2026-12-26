@@ -16,9 +16,16 @@ export class Empty extends Error {}
 async function api(path, opt = {}, key) {
   key ??= (await S.getMeta('auth'))?.key; if (!key) throw new NeedLogin('Bitte gib deinen Zugangsschlüssel ein.');
   let r;
+  // Kurze Aussetzer überbrücken: bis zu drei Versuche. Kam der erste doch an, meldet GitHub 409 oder 422 und es wird neu zusammengeführt.
+  for (let i = 0; !r; i++) {
   // no-store: GitHub erlaubt dem Browser sonst, einen bis zu 60 Sekunden alten Stand zu zeigen.
   try { r = await fetch(API + path, { ...opt, cache: 'no-store', headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...opt.headers, Authorization: 'Bearer ' + key } }); }
-  catch { throw new Error('Keine Verbindung zu GitHub. Deine Einträge sind auf diesem Gerät gespeichert.'); }
+  catch (e) {
+    if (i < 2) { await wait(1000 * (i + 1)); continue; }
+    const mb = opt.body ? ` (${(opt.body.length / 1e6).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB)` : '', step = opt.method === 'DELETE' ? 'Löschen' : opt.body ? 'Hochladen' + mb : path === '/user' || path.split('/').length < 5 ? 'Anmelden' : 'Laden';
+    throw new Error(`Keine Verbindung zu GitHub beim ${step}. Deine Einträge sind auf diesem Gerät gespeichert. Technischer Hinweis: ${e.name}, ${String(e.message).replaceAll(key, '…').slice(0, 120)}`);
+  }
+  }
   if (r.status === 401) throw new NeedLogin('Der Zugangsschlüssel ist abgelaufen oder ungültig. Deine Einträge sind auf diesem Gerät gespeichert.');
   if (r.status === 429 || (r.status === 403 && (r.headers.get('retry-after') || r.headers.get('x-ratelimit-remaining') === '0'))) throw new Error('GitHub ist gerade ausgelastet. Der Abgleich folgt später.');
   if (r.status === 403) throw new NeedLogin('Dem Zugangsschlüssel fehlt das Recht „Contents: Read and write“.');

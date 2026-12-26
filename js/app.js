@@ -9,7 +9,7 @@ const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
 const today = () => M.isoDate(new Date());
 const uid = () => crypto.randomUUID();
-const VERSION = 48; // immer gleich der Zahl in sw.js
+const VERSION = 49; // immer gleich der Zahl in sw.js
 let recs = {}, db = M.build({}), page = 'start', month = today().slice(0, 7), detail = null, showHome = false, unlocked = false, hiddenAt = 0;
 let filter = { q: '', cat: '', month: '' }, limit = 60;
 const wide = matchMedia('(min-width:1000px)');
@@ -570,7 +570,7 @@ async function submitCount() {
 }
 
 // ---------- Abgleich über GitHub ----------
-let cloud = { on: false, state: '', text: '' }, syncTimer, draftPick = '';
+let cloud = { on: false, state: '', text: '' }, syncTimer, misses = 0, draftPick = '';
 const syncHint = () => cloud.on && cloud.conflict ? html`<div class="card"><h2>Import auf zwei Geräten bearbeitet</h2><p class="s">Auf dem anderen Gerät wurde zuletzt am ${new Date(cloud.conflict).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })} Uhr daran gearbeitet. Womit möchtest du weitermachen? Die Angaben vom anderen Stand gehen dabei verloren.</p><div class="seg"><button data-act="draftpick" data-v="mine">Mit diesem Gerät</button><button data-act="draftpick" data-v="theirs">Mit dem anderen Gerät</button></div></div>` : cloud.on && ['login', 'code', 'fehler'].includes(cloud.state) ? html`<div class="card"><h2>${cloud.state === 'login' ? 'GitHub neu verbinden' : cloud.state === 'code' ? 'Code eingeben' : 'Noch nicht abgeglichen'}</h2><p class="s">${cloud.text}</p><div class="seg"><button data-act="${cloud.state === 'login' ? 'ghin' : cloud.state === 'code' ? 'codein' : 'syncnow'}">${cloud.state === 'login' ? 'Schlüssel eingeben' : cloud.state === 'code' ? 'Code eingeben' : 'Erneut versuchen'}</button></div></div>` : '';
 function syncCard() {
   if (!cloud.on) return html`<p class="s">Gleicht Einträge, Belege und einen angefangenen Bankimport verschlüsselt zwischen deinen Geräten ab.</p><div class="seg"><button data-act="ghin">Mit GitHub verbinden</button></div>`;
@@ -580,19 +580,21 @@ const syncSoon = (ms = 2500) => { if (!cloud.on) return; clearTimeout(syncTimer)
 async function syncNow() {
   if (!cloud.on || !unlocked) return;
   if (!navigator.onLine) { cloud.state = 'offline'; cloud.text = 'Offline. Der Abgleich folgt, sobald du Internet hast.'; return; }
-  const before = cloud.state;
+  const before = cloud.state, said = cloud.text;
   try {
     const r = await O.sync(); recs = await S.loadRecords(); db = M.build(recs);
     if (!recs.pin && pinSet) await sharePin(); else await applyPin();
     draftDue = false; const had = !!imp, d = await O.syncImport(adoptImp, draftPick); draftPick = ''; draftDue ||= !!d.later; cloud.conflict = d.conflict;
     if (d.taken?.gone === 'done' && had) toast('Der Import wurde auf dem anderen Gerät übernommen.');
-    cloud.state = 'ok'; cloud.text = `Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
+    misses = 0; cloud.state = 'ok'; cloud.text = `Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
     if (r.first && !dlg.open) codeInfo(r.code);
     if (nav.hidden && db.cats.length) return enter();
     if (!dlg.open && (r.changed || d.taken || d.conflict || before !== 'ok' || page === 'settings')) refresh();
   } catch (e) {
     cloud.state = e instanceof O.NeedLogin ? 'login' : e instanceof O.NeedCode ? 'code' : 'fehler';
     cloud.text = e.message || 'Keine Verbindung zu GitHub.';
+    // Von allein erneut versuchen: nach 20 Sekunden, dann immer seltener, höchstens alle 5 Minuten.
+    if (cloud.state === 'fehler') { syncSoon(Math.min(20000 * 2 ** misses++, 3e5)); if (before === 'fehler' && said === cloud.text) return; }
     if (cloud.state === 'code' && !dlg.open) return codeForm(cloud.text);
     if (nav.hidden) return toast(cloud.text);
     if (!dlg.open) refresh();
@@ -1109,7 +1111,7 @@ const ACT = {
     catch { getSelection().selectAllChildren(span); el.innerHTML = 'Markiert, Strg+C'; }
   }, undoimport: undoImport,
   onlyopen: () => { filter.open = !filter.open; limit = 60; render(); }, lent: () => go('list', { q: '', cat: '', month, open: true }), showopen: () => go('list', { q: '', cat: '', month: '', open: true }),
-  ghin: keyForm, draftpick: async d => { draftPick = d.v; await syncNow(); }, syncnow: async () => { await syncNow(); if (cloud.state === 'ok') toast('Abgeglichen'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(cloud.text),
+  ghin: keyForm, draftpick: async d => { draftPick = d.v; await syncNow(); }, syncnow: async () => { misses = 0; toast('Abgleich läuft …'); await syncNow(); toast(cloud.state === 'ok' ? 'Abgeglichen' : cloud.state === 'offline' ? cloud.text : 'Der Abgleich hat nicht geklappt.'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(cloud.text),
   msout: async () => { if (!await ask('Verbindung auf diesem Gerät trennen?\n\nDie Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.', 'Trennen')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { const el = b.closest('[data-row]'); setOk(el, true); keepImp(); el.querySelector('[data-act=bankunok]').focus({ preventScroll: true }); },
   bankunok: (d, b) => { const el = b.closest('[data-row]'); setOk(el, false); keepImp(); el.querySelector('[data-act=bankok]:not([hidden]),[name=target]').focus({ preventScroll: true }); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
