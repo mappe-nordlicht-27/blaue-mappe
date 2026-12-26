@@ -3,7 +3,7 @@ import * as S from './store.js';
 import * as C from './crypto.js';
 import { TOPICS, findHelp, helpFor } from './help.js';
 import * as B from './bank.js';
-import * as O from './onedrive.js';
+import * as O from './github.js';
 
 const { euro } = M, $ = s => document.querySelector(s);
 const view = $('#view'), nav = $('#nav'), dlg = $('#dlg'), helpDlg = $('#help');
@@ -125,7 +125,7 @@ const PAGES = {
     <div class="card"><h2>Aussehen</h2><p class="s">Helligkeit</p>${look('theme', 'auto', [['auto', 'Wie das Gerät'], ['dark', 'Dunkel'], ['light', 'Hell']])}<p class="s">Farbe</p>${look('accent', 'blue', [['blue', 'Blau'], ['teal', 'Türkis'], ['green', 'Grün'], ['violet', 'Violett'], ['pink', 'Pink']])}<p class="s">Schriftgröße</p>${look('size', 'm', [['s', 'Klein'], ['m', 'Normal'], ['l', 'Groß']])}</div>
     <div class="card"><h2>PIN</h2><p class="s">Sperrt die App beim Öffnen und nach fünf Minuten im Hintergrund.</p><div class="seg"><button data-act="pin">${pinSet ? 'PIN ändern' : 'PIN festlegen'}</button>${pinSet && html`<button data-act="pinoff">PIN entfernen</button>`}</div></div>
     <div class="card"><h2>Sicherung</h2><p class="s">Speichert alle Einträge und Belege verschlüsselt in einer Datei.</p><div class="seg"><button data-act="backup">Sicherung speichern</button><button data-act="restore">Datei laden</button></div></div>
-    <div class="card"><h2>OneDrive und Handy</h2>${syncCard()}</div></div>`;
+    <div class="card"><h2>Abgleich mit dem Handy</h2>${syncCard()}</div></div>`;
   },
 };
 function plans(now) {
@@ -387,42 +387,46 @@ async function submitCount() {
   await save(...out); dlg.close(); render(); toast('Stand gespeichert');
 }
 
-// ---------- Abgleich mit OneDrive ----------
-let link365 = { on: false, state: '', text: '' }, syncTimer;
-const syncHint = () => link365.on && ['login', 'code', 'fehler'].includes(link365.state) ? html`<div class="card"><h2>${link365.state === 'login' ? 'OneDrive neu verbinden' : link365.state === 'code' ? 'Code eingeben' : 'Noch nicht abgeglichen'}</h2><p class="s">${link365.text}</p><div class="seg"><button data-act="${link365.state === 'login' ? 'msin' : link365.state === 'code' ? 'codein' : 'syncnow'}">${link365.state === 'login' ? 'Anmelden' : link365.state === 'code' ? 'Code eingeben' : 'Erneut versuchen'}</button></div></div>` : '';
+// ---------- Abgleich über GitHub ----------
+let cloud = { on: false, state: '', text: '' }, syncTimer;
+const syncHint = () => cloud.on && ['login', 'code', 'fehler'].includes(cloud.state) ? html`<div class="card"><h2>${cloud.state === 'login' ? 'GitHub neu verbinden' : cloud.state === 'code' ? 'Code eingeben' : 'Noch nicht abgeglichen'}</h2><p class="s">${cloud.text}</p><div class="seg"><button data-act="${cloud.state === 'login' ? 'ghin' : cloud.state === 'code' ? 'codein' : 'syncnow'}">${cloud.state === 'login' ? 'Schlüssel eingeben' : cloud.state === 'code' ? 'Code eingeben' : 'Erneut versuchen'}</button></div></div>` : '';
 function syncCard() {
-  if (!O.ready()) return html`<p class="s">Der Abgleich ist vorbereitet, aber noch nicht eingerichtet.</p>`;
-  if (!link365.on) return html`<p class="s">Gleicht Einträge und Belege verschlüsselt zwischen deinen Geräten ab.</p><div class="seg"><button data-act="msin">Mit OneDrive verbinden</button></div>`;
-  return html`<p class="s">${link365.text || 'Verbunden'}</p><div class="seg"><button data-act="syncnow">Jetzt abgleichen</button><button data-act="showcode">Code anzeigen</button><button data-act="msout">Trennen</button></div>`;
+  if (!cloud.on) return html`<p class="s">Gleicht Einträge und Belege verschlüsselt zwischen deinen Geräten ab.</p><div class="seg"><button data-act="ghin">Mit GitHub verbinden</button></div>`;
+  return html`<p class="s">${cloud.text || 'Verbunden'}</p><div class="seg"><button data-act="syncnow">Jetzt abgleichen</button><button data-act="showcode">Code anzeigen</button><button data-act="msout">Trennen</button></div>`;
 }
-const syncSoon = (ms = 2500) => { if (!link365.on) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); };
+const syncSoon = (ms = 2500) => { if (!cloud.on) return; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, ms); };
 async function syncNow() {
-  if (!link365.on || !unlocked) return;
-  if (!navigator.onLine) { link365.state = 'offline'; link365.text = 'Offline. Der Abgleich folgt, sobald du Internet hast.'; return; }
-  const before = link365.state;
+  if (!cloud.on || !unlocked) return;
+  if (!navigator.onLine) { cloud.state = 'offline'; cloud.text = 'Offline. Der Abgleich folgt, sobald du Internet hast.'; return; }
+  const before = cloud.state;
   try {
     const r = await O.sync(); recs = await S.loadRecords(); db = M.build(recs);
-    link365.state = 'ok'; link365.text = `Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
+    cloud.state = 'ok'; cloud.text = `Abgeglichen um ${new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
     if (r.first && !dlg.open) codeInfo(r.code);
     if (nav.hidden && db.cats.length) return enter();
     if (!dlg.open && (r.changed || before !== 'ok' || page === 'settings')) refresh();
   } catch (e) {
-    link365.state = e instanceof O.NeedLogin ? 'login' : e instanceof O.NeedCode ? 'code' : 'fehler';
-    link365.text = link365.state === 'login' ? 'Deine Microsoft-Anmeldung ist abgelaufen. Deine Einträge sind auf diesem Gerät gespeichert.' : e.message || 'Keine Verbindung zu OneDrive.';
-    if (link365.state === 'code' && !dlg.open) return codeForm(link365.text);
-    if (nav.hidden) return toast(link365.text);
+    cloud.state = e instanceof O.NeedLogin ? 'login' : e instanceof O.NeedCode ? 'code' : 'fehler';
+    cloud.text = e.message || 'Keine Verbindung zu GitHub.';
+    if (cloud.state === 'code' && !dlg.open) return codeForm(cloud.text);
+    if (nav.hidden) return toast(cloud.text);
     if (!dlg.open) refresh();
   }
 }
 // Neu zeichnen, ohne die Eingabe im Suchfeld zu unterbrechen.
 const refresh = () => { if (document.activeElement?.id !== 'q') render(); };
-const codeInfo = c => show(html`${head('Dein Code für weitere Geräte')}<p>Diesen Code gibst du am Handy einmal ein. Bewahre ihn sicher auf, zum Beispiel im Passwortmanager. Ohne ihn sind die Daten in OneDrive nicht lesbar.</p>${codeBox(c)}`);
-const codeForm = t => show(html`<form data-form="code">${head('Code eingeben')}<p>${t}</p><p class="s">Du findest ihn am PC unter Einstellungen → OneDrive und Handy → Code anzeigen.</p><label>Code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Weiter</button></form>`);
+const codeInfo = c => show(html`${head('Dein Code für weitere Geräte')}<p>Diesen Code gibst du am Handy einmal ein. Bewahre ihn sicher auf, zum Beispiel im Passwortmanager. Ohne ihn sind die Daten bei GitHub nicht lesbar.</p>${codeBox(c)}`);
+const codeForm = t => show(html`<form data-form="code">${head('Code eingeben')}<p>${t}</p><p class="s">Du findest ihn am PC unter Einstellungen → Abgleich mit dem Handy → Code anzeigen.</p><label>Code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false"></label><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Weiter</button></form>`);
+const keyForm = () => show(html`<form data-form="ghkey">${head('Mit GitHub verbinden')}<p>Jedes Gerät bekommt einen eigenen Zugangsschlüssel. Er gilt nur für dein privates Projekt „${O.REPO}“.</p><ol class="steps"><li><a href="${O.KEY_URL}" target="_blank" rel="noopener noreferrer">Schlüssel bei GitHub erstellen</a></li><li>Dort „Only select repositories“ und dann <b>${O.REPO}</b> wählen.</li><li>„Generate token“ klicken, kopieren und hier einfügen.</li></ol><label>Zugangsschlüssel<input name="ghkey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label><div class="err" id="err" role="alert"></div><button class="main" style="width:100%">Verbinden</button></form>`);
+async function submitKey() {
+  fail(''); try { await O.connect(val('ghkey')); } catch (e) { return fail(e.message); }
+  cloud = { on: true, state: '', text: 'Wird abgeglichen …' }; dlg.close(); if (!nav.hidden) render(); await syncNow();
+}
 async function submitCode() {
   if (!O.validCode(val('code'))) return fail('Der Code hat 24 Zeichen, zum Beispiel ABCD-2345-…');
   await S.setMeta('code', C.clean(val('code')).match(/.{4}/g).join('-')); dlg.close(); await syncNow();
 }
-async function billFile(f) { return await S.getFile(f.id) ?? (link365.on && navigator.onLine ? await O.fetchFile(f).catch(() => null) : null); }
+async function billFile(f) { return await S.getFile(f.id) ?? (cloud.on && navigator.onLine ? await O.fetchFile(f).catch(() => null) : null); }
 
 // ---------- Aus anderen Apps geteilte Dateien ----------
 async function takeShared() {
@@ -821,7 +825,7 @@ async function submitUnlock() {
 }
 function enter() {
   unlocked = true;
-  if (!db.cats.length) { nav.hidden = true; view.innerHTML = html`<div class="lock"><h1>Finanzen</h1><p class="s">Lade deine Startdatei oder eine Sicherung.</p><div class="seg" style="justify-content:center"><button class="main" data-act="restore">Datei laden</button>${O.ready() && html`<button data-act="msin">Mit OneDrive verbinden</button>`}<button data-act="empty">Leer starten</button></div></div>`; syncSoon(0); return; }
+  if (!db.cats.length) { nav.hidden = true; view.innerHTML = html`<div class="lock"><h1>Finanzen</h1><p class="s">Lade deine Startdatei oder eine Sicherung.</p><div class="seg" style="justify-content:center"><button class="main" data-act="restore">Datei laden</button><button data-act="ghin">Mit GitHub verbinden</button><button data-act="empty">Leer starten</button></div></div>`; syncSoon(0); return; }
   render(); syncSoon(0); if (resume) { resume = false; if (imp) bankView(); } if (new URLSearchParams(location.search).has('neu')) { history.replaceState(history.state, '', './'); txForm(); }
   if (new URLSearchParams(location.search).has('geteilt')) { history.replaceState(history.state, '', './'); takeShared().catch(oops); }
 }
@@ -843,8 +847,8 @@ const ACT = {
     catch { getSelection().selectAllChildren(span); el.innerHTML = 'Markiert, Strg+C'; }
   }, undoimport: undoImport,
   onlyopen: () => { filter.open = !filter.open; limit = 60; render(); }, lent: () => go('list', { q: '', cat: '', month, open: true }), showopen: () => go('list', { q: '', cat: '', month: '', open: true }),
-  msin: () => O.login(), syncnow: async () => { await syncNow(); if (link365.state === 'ok') toast('Abgeglichen'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(link365.text),
-  msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und in OneDrive erhalten.')) return; await O.disconnect(); link365 = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
+  ghin: keyForm, syncnow: async () => { await syncNow(); if (cloud.state === 'ok') toast('Abgeglichen'); }, showcode: async () => { const c = await S.getMeta('code'); c ? codeInfo(c) : codeForm('Auf diesem Gerät ist noch kein Code gespeichert.'); }, codein: () => codeForm(cloud.text),
+  msout: async () => { if (!confirm('Verbindung auf diesem Gerät trennen? Die Daten bleiben hier und bei GitHub erhalten. Den Zugangsschlüssel löschst du bei Bedarf bei GitHub.')) return; await O.disconnect(); cloud = { on: false, state: '', text: '' }; render(); }, bankmore: () => imp && bankView(), bankok: (d, b) => { setOk(b.closest('[data-row]'), true); keepImp(); },
   bankdone: (d, b) => { const el = b.closest('[data-row]'); if (el.querySelector('[name=target]').value && el.querySelector('[name=target]').value !== 'new') setOk(el, true); fold(el, false); keepImp(); el.scrollIntoView({ block: 'nearest' }); el.querySelector('summary').focus({ preventScroll: true }); }, bankdrop: dropImp, banksolo: d => { for (const x of cardOf(d.id)) { imp.solo.add(x.id); if (imp.before.has(x.id)) { const e = imp.before.get(x.id); e ? imp.edits.set(x.id, e) : imp.edits.delete(x.id); imp.before.delete(x.id); } } bankShow(d.id); }, partadd: (d, b) => partAdd(b), partdel: (d, b) => partDel(b), split: d => splitForm(d.id), unsplit: d => unsplit(d.id), help: () => helpView(), helpfor: d => helpView(helpFor(d.msg)), helpall: () => helpList(''), helpclose: () => helpDlg.close(), bankrejoin: d => bankRejoin(d.id), bankjoin: d => bankJoin(d.id), bankunjoin: d => bankUnjoin(d.id), bankpick: d => { dropJoinTicks(); imp.joining = imp.joining === d.id ? '' : d.id; bankShow(d.id); }, bank: () => pickFile(false, loadBanks, '.csv,.txt,text/csv', true), edit: d => editForm(d.type, d.id), deledit: deleteEdit, close: () => dlg.close(),
   report: d => report(d.by, d.id), backup: backupForm, restore: () => pickFile(false, loadFile, '.json,.sicherung'), empty: startEmpty, pin: pinForm,
   pinoff: async () => { if (!confirm('PIN wirklich entfernen? Dann kann jeder an diesem Gerät deine Finanzen sehen.')) return; pinSet = null; await S.setMeta('pin', null); render(); },
@@ -865,7 +869,7 @@ const ACT = {
   file: d => pickFile(!!d.cam, addFile), unfile: d => { form.files = form.files.filter(f => f.id !== d.id); drawFiles(); },
   openfile: async d => { const b = await billFile(db.tx.flatMap(t => t.files ?? []).find(f => f.id === d.id)); if (!b) return toast('Der Beleg ist gerade nicht erreichbar.'); download(d.name, b); },
 };
-const FORMS = { split: submitSplit, code: submitCode, bank: submitBank, tx: submitTx, edit: submitEdit, count: submitCount, backup: submitBackup, restore: submitRestore, pin: submitPin, unlock: submitUnlock };
+const FORMS = { split: submitSplit, code: submitCode, ghkey: submitKey, bank: submitBank, tx: submitTx, edit: submitEdit, count: submitCount, backup: submitBackup, restore: submitRestore, pin: submitPin, unlock: submitUnlock };
 const oops = e => { console.error(e); toast('Das hat nicht geklappt. Bitte noch einmal versuchen.'); };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) Promise.resolve().then(() => ACT[b.dataset.act](b.dataset, b)).catch(oops); });
 // Enter in einem Textfeld bestätigt nur das Feld und startet nicht den ganzen Import.
@@ -904,15 +908,7 @@ recs = await S.loadRecords(); db = M.build(recs); pinSet = await S.getMeta('pin'
 restore(history.state); if (history.state?.dlg) history.replaceState(snap(), '');
 navigator.storage?.persist?.();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
-if (O.ready()) {
-  const back = await O.finishLogin(); link365.on = await O.connected();
-  if (back === false) { link365.state = 'login'; link365.text = 'Bitte melde dich einmal neu bei Microsoft an.';
-    // Bei der stillen Erneuerung ist eine Ablehnung normal, sonst hilft die Meldung bei der Einrichtung.
-    if (O.loginError && !/login_required|interaction_required|AADSTS50058/.test(O.loginError)) setTimeout(() => show(html`${head('Anmeldung nicht möglich')}<p>Microsoft meldet:</p><p class="s">${O.loginError}</p>`), 300);
-  }
-  // Microsoft beendet die Anmeldung nach 24 Stunden. Beim Start wird sie möglichst unsichtbar erneuert.
-  else if (back === null && link365.on && navigator.onLine && !location.search && await O.loginOld() && !sessionStorage.renewed) { sessionStorage.renewed = '1'; await O.login(true); await new Promise(() => {}); }
-}
+cloud.on = await O.connected();
 const kept = await S.getMeta('import'), again = !!sessionStorage.importOpen;
 if (kept?.v === 1) imp = { ...kept, joining: '', ok: kept.ok ?? new Set(), folds: new Set(), secs: new Map() };
 if (pinSet) { lock(); resume = again && !!imp; } else { resume = again && !!imp; enter(); }
